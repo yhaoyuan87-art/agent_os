@@ -36,7 +36,55 @@ type ToolExecutionResult = {
   durationMs: number;
 };
 
+export type GitHubPublishInput = {
+  branchName?: string | null;
+  commitMessage?: string | null;
+  prTitle?: string | null;
+  prBody?: string | null;
+  baseBranch?: string | null;
+  draft?: boolean | null;
+  confirm?: boolean | null;
+};
+
+export type GitHubPublishPreview = {
+  workspace: string | null;
+  repository: { owner: string; repo: string } | null;
+  tokenConfigured: boolean;
+  currentBranch: string | null;
+  baseBranch: string;
+  suggestedBranch: string;
+  suggestedCommitMessage: string;
+  suggestedPrTitle: string;
+  suggestedPrBody: string;
+  changeCount: number;
+  changes: string[];
+  excludedChangeCount: number;
+  excludedChanges: string[];
+  ready: boolean;
+  blockers: string[];
+  steps: string[];
+};
+
 const TOOL_TIMEOUT_MS = 30 * 1000;
+const MAX_CHANGE_PREVIEW_ITEMS = 80;
+const PUBLISH_EXCLUDED_PATH_PREFIXES = [
+  ".agent/",
+  ".agent-os/",
+  ".idea/",
+  ".next/",
+  ".turbo/",
+  "node_modules/",
+  "coverage/",
+  "dist/",
+  "build/",
+];
+const PUBLISH_EXCLUDED_PATHS = new Set([
+  ".env",
+  ".env.local",
+  ".env.development",
+  ".env.production",
+  "tsconfig.tsbuildinfo",
+]);
 
 export function listToolAdapters() {
   return TOOL_ADAPTERS.map(({ id, label, description, capabilities }) => ({
@@ -103,6 +151,114 @@ export async function getToolHealth(projectId: string) {
   }));
 }
 
+export async function getGitHubPublishPreview(
+  projectId: string,
+): Promise<GitHubPublishPreview> {
+  const project = await getProject(projectId);
+
+  if (!project) {
+    throw new Error("Project not found.");
+  }
+
+  const workspace = await getWorkspace(project);
+  const tokenConfigured = Boolean(getGithubToken());
+  const suggestedBranch = `agent-os/${project.slug}`;
+  const suggestedCommitMessage = `Publish Agent OS changes for ${project.name}`;
+  const suggestedPrBody = renderDefaultPullRequestBody(project.name);
+  const blockers: string[] = [];
+  let repository: { owner: string; repo: string } | null = null;
+  let currentBranch: string | null = null;
+  let baseBranch = "main";
+  let changes: string[] = [];
+  let excludedChanges: string[] = [];
+
+  if (!workspace) {
+    blockers.push("Project repoPath is not configured or is not a valid directory.");
+  } else {
+    repository = await resolveGitHubRepository(project, workspace);
+    currentBranch = await getCurrentGitBranch(workspace);
+    baseBranch = (await detectLocalDefaultBranch(workspace)) ?? "main";
+    const publishableChanges = await listPublishableChanges(workspace);
+    changes = publishableChanges.included.map((change) => change.line);
+    excludedChanges = publishableChanges.excluded.map((change) => change.line);
+  }
+
+  if (!repository) {
+    blockers.push("No supported github.com repository URL was found.");
+  }
+
+  if (!tokenConfigured) {
+    blockers.push("GITHUB_TOKEN or GH_TOKEN is not configured.");
+  }
+
+  if (!changes.length) {
+    blockers.push("No publishable local changes were found to commit.");
+  }
+
+  return {
+    workspace,
+    repository,
+    tokenConfigured,
+    currentBranch,
+    baseBranch,
+    suggestedBranch,
+    suggestedCommitMessage,
+    suggestedPrTitle: suggestedCommitMessage,
+    suggestedPrBody,
+    changeCount: changes.length,
+    changes,
+    excludedChangeCount: excludedChanges.length,
+    excludedChanges,
+    ready: blockers.length === 0,
+    blockers,
+    steps: [
+      "Create or switch to the publish branch.",
+      "Stage only the reviewed publishable files.",
+      "Create one commit with the message below.",
+      "Push the branch to GitHub using the local token.",
+      "Open a pull request against the selected base branch.",
+    ],
+  };
+}
+
+function renderDefaultPullRequestBody(projectName: string) {
+  return [
+    "## Summary",
+    "",
+    `- Publish local Agent OS changes for ${projectName}.`,
+    "- Capture the current workspace changes in a reviewable pull request.",
+    "",
+    "## Validation",
+    "",
+    "- Review the Agent OS tool run output.",
+    "- Run project eval checks before merge if applicable.",
+  ].join("\n");
+}
+
+export async function publishProjectToGitHub(
+  projectId: string,
+  input: GitHubPublishInput = {},
+) {
+  const project = await getProject(projectId);
+
+  if (!project) {
+    throw new Error("Project not found.");
+  }
+
+  const result = await publishGitHubChanges(project, input);
+
+  return prisma.toolRun.create({
+    data: {
+      projectId,
+      toolId: TOOL_ADAPTER_IDS.GITHUB,
+      status: result.status,
+      command: result.command,
+      output: result.output,
+      durationMs: result.durationMs,
+    },
+  });
+}
+
 const TOOL_ADAPTERS: ToolAdapter[] = [
   {
     id: TOOL_ADAPTER_IDS.FILESYSTEM,
@@ -121,8 +277,16 @@ const TOOL_ADAPTERS: ToolAdapter[] = [
   {
     id: TOOL_ADAPTER_IDS.GITHUB,
     label: "GitHub",
-    description: "Checks repository URL, git remote, and GitHub repository metadata.",
-    capabilities: ["detect repo URL", "inspect git remote", "read repository metadata"],
+    description: "Checks repository metadata and publishes branches, commits, pushes, and pull requests.",
+    capabilities: [
+      "detect repo URL",
+      "inspect git remote",
+      "read repository metadata",
+      "create branch",
+      "commit changes",
+      "push branch",
+      "create pull request",
+    ],
     run: runGithubTool,
   },
 ];
@@ -237,6 +401,9 @@ async function runGithubTool(project: Project) {
       output: [
         "GitHub adapter found a repository URL, but it is not a supported github.com URL.",
         "",
+        "## GitHub Auth",
+        authResult.output,
+        "",
         `Detected URL: ${detectedUrl}`,
         `Source: ${source}`,
         "",
@@ -265,10 +432,485 @@ async function runGithubTool(project: Project) {
       "## GitHub API",
       apiResult.output,
       "",
-      "Write operations such as branch creation, commits, and PR creation are not enabled in this V1 adapter.",
+      "Write operations are enabled through the GitHub Publish workflow. Configure GITHUB_TOKEN or GH_TOKEN with contents write and pull requests write permissions.",
     ].join("\n"),
     durationMs: Date.now() - startedAt,
   };
+}
+
+async function publishGitHubChanges(
+  project: Project,
+  input: GitHubPublishInput,
+): Promise<ToolExecutionResult> {
+  const startedAt = Date.now();
+  const workspace = await getWorkspace(project);
+  const steps: string[] = [];
+
+  if (!input.confirm) {
+    return {
+      status: TOOL_RUN_STATUSES.FAILED,
+      command: "github publish",
+      output: "GitHub publish blocked: explicit confirmation is required.",
+      durationMs: Date.now() - startedAt,
+    };
+  }
+
+  if (!workspace) {
+    return {
+      status: TOOL_RUN_STATUSES.FAILED,
+      command: "fs.stat repoPath",
+      output: "GitHub publish failed: project repoPath is not configured or is not a valid directory.",
+      durationMs: Date.now() - startedAt,
+    };
+  }
+
+  const token = getGithubToken();
+
+  if (!token) {
+    return {
+      status: TOOL_RUN_STATUSES.FAILED,
+      command: "github publish",
+      output: "GitHub publish failed: set GITHUB_TOKEN or GH_TOKEN before pushing and creating pull requests.",
+      durationMs: Date.now() - startedAt,
+    };
+  }
+
+  const repository = await resolveGitHubRepository(project, workspace);
+
+  if (!repository) {
+    return {
+      status: TOOL_RUN_STATUSES.FAILED,
+      command: "project.githubRepoUrl || git remote get-url origin",
+      output: "GitHub publish failed: no supported github.com repository URL was found.",
+      durationMs: Date.now() - startedAt,
+    };
+  }
+
+  const gitProbe = await runGit(["rev-parse", "--is-inside-work-tree"], workspace);
+  steps.push(formatGitStep(gitProbe));
+
+  if (gitProbe.exitCode !== 0) {
+    return {
+      status: TOOL_RUN_STATUSES.FAILED,
+      command: "git rev-parse --is-inside-work-tree",
+      output: steps.join("\n\n"),
+      durationMs: Date.now() - startedAt,
+    };
+  }
+
+  let branchName: string;
+
+  try {
+    branchName = normalizeGitHubBranchName(
+      input.branchName || createDefaultBranchName(),
+    );
+  } catch (error) {
+    return {
+      status: TOOL_RUN_STATUSES.FAILED,
+      command: "github publish",
+      output:
+        error instanceof Error
+          ? `GitHub publish failed: ${error.message}`
+          : "GitHub publish failed: invalid branch name.",
+      durationMs: Date.now() - startedAt,
+    };
+  }
+  const baseBranch =
+    optionalText(input.baseBranch) ??
+    (await detectDefaultBranch(workspace, repository)) ??
+    "main";
+  const commitMessage =
+    optionalText(input.commitMessage) ?? `Publish ${branchName}`;
+  const prTitle = optionalText(input.prTitle) ?? commitMessage;
+  const prBody =
+    optionalText(input.prBody) ??
+    renderDefaultPullRequestBody(project.name);
+
+  const checkout = await checkoutPublishBranch(workspace, branchName);
+  steps.push(...checkout.map(formatGitStep));
+
+  const statusBeforeAdd = await runGit(["status", "--porcelain"], workspace);
+  steps.push(formatGitStep(statusBeforeAdd));
+
+  if (!statusBeforeAdd.output.trim()) {
+    return {
+      status: TOOL_RUN_STATUSES.FAILED,
+      command: "git status --porcelain",
+      output: [
+        ...steps,
+        "GitHub publish failed: no local changes were found to commit.",
+      ].join("\n\n"),
+      durationMs: Date.now() - startedAt,
+    };
+  }
+
+  const publishableChanges = await listPublishableChanges(workspace);
+  const publishablePaths = publishableChanges.included.map(
+    (change) => change.path,
+  );
+  const excludedLines = publishableChanges.excluded.map((change) => change.line);
+
+  if (!publishablePaths.length) {
+    return {
+      status: TOOL_RUN_STATUSES.FAILED,
+      command: "git status --short",
+      output: [
+        ...steps,
+        "GitHub publish failed: no publishable local changes were found to commit.",
+        excludedLines.length
+          ? `Excluded changes:\n${excludedLines.join("\n")}`
+          : "",
+      ]
+        .filter(Boolean)
+        .join("\n\n"),
+      durationMs: Date.now() - startedAt,
+    };
+  }
+
+  if (excludedLines.length) {
+    steps.push(
+      [
+        "## Publish Exclusions",
+        "The following changes were not staged:",
+        ...excludedLines,
+      ].join("\n"),
+    );
+  }
+
+  const add = await runGit(["add", "--", ...publishablePaths], workspace);
+  steps.push(formatGitStep(add));
+
+  if (add.exitCode !== 0) {
+    return createPublishFailure(steps, startedAt);
+  }
+
+  const stagedCheck = await runGit(["diff", "--cached", "--quiet"], workspace);
+
+  if (stagedCheck.exitCode === 0) {
+    steps.push(formatGitStep(stagedCheck));
+    return {
+      status: TOOL_RUN_STATUSES.FAILED,
+      command: "git diff --cached --quiet",
+      output: [
+        ...steps,
+        "GitHub publish failed: changes were found, but nothing was staged for commit.",
+      ].join("\n\n"),
+      durationMs: Date.now() - startedAt,
+    };
+  }
+
+  const commit = await runGit(["commit", "-m", commitMessage], workspace);
+  steps.push(formatGitStep(commit));
+
+  if (commit.exitCode !== 0) {
+    return createPublishFailure(steps, startedAt);
+  }
+
+  const headSha = await runGit(["rev-parse", "HEAD"], workspace);
+  steps.push(formatGitStep(headSha));
+
+  if (headSha.exitCode !== 0) {
+    return createPublishFailure(steps, startedAt);
+  }
+
+  const push = await pushGitHubBranch(workspace, repository, branchName, token);
+  steps.push(formatGitStep(push));
+
+  if (push.exitCode !== 0) {
+    return createPublishFailure(steps, startedAt);
+  }
+
+  const pullRequest = await createGitHubPullRequest(
+    repository,
+    {
+      title: prTitle,
+      head: branchName,
+      base: baseBranch,
+      body: prBody,
+      draft: Boolean(input.draft),
+    },
+    token,
+  );
+  steps.push(
+    [
+      "## GitHub API",
+      "POST /repos/{owner}/{repo}/pulls",
+      pullRequest.output,
+    ].join("\n"),
+  );
+
+  return {
+    status: pullRequest.ok ? TOOL_RUN_STATUSES.PASSED : TOOL_RUN_STATUSES.FAILED,
+    command: "git checkout -b <branch> && git add -- <reviewed-files> && git commit && git push && POST /repos/{owner}/{repo}/pulls",
+    output: [
+      `Repository: ${repository.owner}/${repository.repo}`,
+      `Branch: ${branchName}`,
+      `Base: ${baseBranch}`,
+      `Commit: ${headSha.output.trim()}`,
+      "",
+      ...steps,
+    ].join("\n\n"),
+    durationMs: Date.now() - startedAt,
+  };
+}
+
+async function checkoutPublishBranch(workspace: string, branchName: string) {
+  const currentBranch = await runGit(
+    ["rev-parse", "--abbrev-ref", "HEAD"],
+    workspace,
+  );
+
+  if (currentBranch.output.trim() === branchName) {
+    return [currentBranch];
+  }
+
+  const branchExists = await runGit(
+    ["show-ref", "--verify", "--quiet", `refs/heads/${branchName}`],
+    workspace,
+  );
+  const checkout = await runGit(
+    branchExists.exitCode === 0
+      ? ["checkout", branchName]
+      : ["checkout", "-b", branchName],
+    workspace,
+  );
+
+  return [currentBranch, branchExists, checkout];
+}
+
+async function pushGitHubBranch(
+  workspace: string,
+  repository: { owner: string; repo: string },
+  branchName: string,
+  token: string,
+) {
+  const authHeader = Buffer.from(`x-access-token:${token}`).toString("base64");
+
+  return runGit(
+    [
+      "-c",
+      `http.https://github.com/.extraheader=AUTHORIZATION: basic ${authHeader}`,
+      "push",
+      "-u",
+      `https://github.com/${repository.owner}/${repository.repo}.git`,
+      branchName,
+    ],
+    workspace,
+  );
+}
+
+async function createGitHubPullRequest(
+  repository: { owner: string; repo: string },
+  input: {
+    title: string;
+    head: string;
+    base: string;
+    body: string;
+    draft: boolean;
+  },
+  token: string,
+) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), TOOL_TIMEOUT_MS);
+
+  try {
+    const response = await fetch(
+      `https://api.github.com/repos/${repository.owner}/${repository.repo}/pulls`,
+      {
+        method: "POST",
+        signal: controller.signal,
+        headers: {
+          Accept: "application/vnd.github+json",
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+          "User-Agent": "agent-os-v1",
+        },
+        body: JSON.stringify(input),
+      },
+    );
+    const text = await response.text();
+    const data = parseJsonObject(text);
+
+    if (!response.ok) {
+      return {
+        ok: false,
+        output: [
+          `GitHub PR request failed: ${response.status} ${response.statusText}`,
+          data?.message ? `Message: ${data.message}` : text.slice(0, 500),
+        ]
+          .filter(Boolean)
+          .join("\n"),
+      };
+    }
+
+    return {
+      ok: true,
+      output: [
+        `Pull request: ${String(data?.html_url ?? "created")}`,
+        `Number: ${String(data?.number ?? "unknown")}`,
+        `State: ${String(data?.state ?? "unknown")}`,
+      ].join("\n"),
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      output:
+        error instanceof Error
+          ? `GitHub PR request failed: ${error.message}`
+          : "GitHub PR request failed.",
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function createPublishFailure(
+  steps: string[],
+  startedAt: number,
+): ToolExecutionResult {
+  return {
+    status: TOOL_RUN_STATUSES.FAILED,
+    command: "github publish",
+    output: steps.join("\n\n"),
+    durationMs: Date.now() - startedAt,
+  };
+}
+
+async function resolveGitHubRepository(project: Project, workspace: string) {
+  const configuredUrl = optionalText(project.githubRepoUrl);
+  const remote = await runCommand("git remote get-url origin", workspace);
+  const remoteUrl = remote.exitCode === 0 ? optionalText(remote.output) : null;
+  const detectedUrl = configuredUrl ?? remoteUrl;
+
+  return detectedUrl ? parseGitHubRepoUrl(detectedUrl) : null;
+}
+
+async function getCurrentGitBranch(workspace: string) {
+  const branch = await runGit(["rev-parse", "--abbrev-ref", "HEAD"], workspace);
+
+  if (branch.exitCode !== 0) {
+    return null;
+  }
+
+  return branch.output.trim() || null;
+}
+
+async function detectLocalDefaultBranch(workspace: string) {
+  const remoteHead = await runGit(
+    ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+    workspace,
+  );
+
+  if (remoteHead.exitCode === 0) {
+    return remoteHead.output.trim().replace(/^origin\//, "") || null;
+  }
+
+  for (const branch of ["main", "master"]) {
+    const result = await runGit(
+      ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`],
+      workspace,
+    );
+
+    if (result.exitCode === 0) {
+      return branch;
+    }
+  }
+
+  return null;
+}
+
+async function listPublishableChanges(workspace: string) {
+  const status = await runGit(["status", "--short"], workspace);
+
+  if (status.exitCode !== 0) {
+    return {
+      included: [],
+      excluded: [],
+    };
+  }
+
+  const changes = status.output
+    .split(/\r?\n/)
+    .map(parseStatusLine)
+    .filter((change): change is PublishChange => Boolean(change));
+  const included: PublishChange[] = [];
+  const excluded: PublishChange[] = [];
+
+  for (const change of changes) {
+    if (isExcludedPublishPath(change.path)) {
+      excluded.push(change);
+    } else {
+      included.push(change);
+    }
+  }
+
+  return {
+    included: included.slice(0, MAX_CHANGE_PREVIEW_ITEMS),
+    excluded: excluded.slice(0, MAX_CHANGE_PREVIEW_ITEMS),
+  };
+}
+
+type PublishChange = {
+  line: string;
+  path: string;
+};
+
+function parseStatusLine(line: string): PublishChange | null {
+  const trimmedLine = line.trimEnd();
+
+  if (!trimmedLine) {
+    return null;
+  }
+
+  const statusPath = trimmedLine.slice(3).trim();
+  const path = statusPath.includes(" -> ")
+    ? statusPath.split(" -> ").at(-1)?.trim()
+    : statusPath;
+
+  if (!path) {
+    return null;
+  }
+
+  return {
+    line: trimmedLine,
+    path: path.replaceAll("\\", "/"),
+  };
+}
+
+export function isExcludedPublishPath(filePath: string) {
+  const normalizedPath = filePath.replaceAll("\\", "/");
+
+  return (
+    PUBLISH_EXCLUDED_PATHS.has(normalizedPath) ||
+    PUBLISH_EXCLUDED_PATH_PREFIXES.some((prefix) =>
+      normalizedPath.startsWith(prefix),
+    )
+  );
+}
+
+async function detectDefaultBranch(
+  workspace: string,
+  repository: { owner: string; repo: string },
+) {
+  const repositoryResult = await fetchGitHubRepository(repository);
+  const defaultBranchMatch = /^Default branch:\s*(.+)$/m.exec(
+    repositoryResult.output,
+  );
+
+  if (repositoryResult.ok && defaultBranchMatch?.[1]) {
+    return defaultBranchMatch[1].trim();
+  }
+
+  const remoteHead = await runGit(
+    ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+    workspace,
+  );
+
+  if (remoteHead.exitCode === 0) {
+    return remoteHead.output.trim().replace(/^origin\//, "") || null;
+  }
+
+  return null;
 }
 
 async function fetchGitHubAuthStatus() {
@@ -345,7 +987,7 @@ export function parseGitHubRepoUrl(value: string) {
     return null;
   }
 
-  const sshMatch = /^git@github\.com:([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/i.exec(
+  const sshMatch = /^git@github\.com:\/?([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/i.exec(
     trimmed,
   );
 
@@ -389,6 +1031,29 @@ export function parseGitHubRepoUrl(value: string) {
   } catch {
     return null;
   }
+}
+
+export function normalizeGitHubBranchName(value: string) {
+  const branchName = value.trim();
+
+  if (!branchName) {
+    throw new Error("GitHub branch name is required.");
+  }
+
+  if (
+    branchName.startsWith("/") ||
+    branchName.endsWith("/") ||
+    branchName.endsWith(".") ||
+    branchName.endsWith(".lock") ||
+    branchName.includes("..") ||
+    branchName.includes("@{") ||
+    branchName.includes("\\") ||
+    !/^[A-Za-z0-9._/-]+$/.test(branchName)
+  ) {
+    throw new Error("GitHub branch name is invalid.");
+  }
+
+  return branchName;
 }
 
 async function fetchGitHubRepository(repository: { owner: string; repo: string }) {
@@ -536,6 +1201,107 @@ function runCommand(command: string, cwd: string) {
       resolve({ exitCode, output });
     });
   });
+}
+
+function runGit(args: string[], cwd: string) {
+  return new Promise<{
+    command: string;
+    exitCode: number | null;
+    output: string;
+  }>((resolve) => {
+    const child = spawn("git", args, {
+      cwd,
+      shell: false,
+      windowsHide: true,
+    });
+    let output = "";
+    let settled = false;
+    const timeout = setTimeout(() => {
+      settled = true;
+      child.kill();
+      resolve({
+        command: formatGitCommand(args),
+        exitCode: 1,
+        output: `${output}\n\n[Command timed out after ${TOOL_TIMEOUT_MS / 1000}s]`,
+      });
+    }, TOOL_TIMEOUT_MS);
+
+    child.stdout.on("data", (data: Buffer) => {
+      output += data.toString();
+    });
+
+    child.stderr.on("data", (data: Buffer) => {
+      output += data.toString();
+    });
+
+    child.on("error", (error) => {
+      if (settled) {
+        return;
+      }
+
+      settled = true;
+      clearTimeout(timeout);
+      resolve({
+        command: formatGitCommand(args),
+        exitCode: 1,
+        output: error.message,
+      });
+    });
+
+    child.on("close", (exitCode) => {
+      if (settled) {
+        return;
+      }
+
+      settled = true;
+      clearTimeout(timeout);
+      resolve({
+        command: formatGitCommand(args),
+        exitCode,
+        output,
+      });
+    });
+  });
+}
+
+function formatGitCommand(args: string[]) {
+  return `git ${args.map(formatGitArg).join(" ")}`;
+}
+
+function formatGitArg(value: string) {
+  const redacted = value.replace(
+    /AUTHORIZATION:\s+(basic|bearer)\s+\S+/i,
+    "AUTHORIZATION: $1 [redacted]",
+  );
+
+  if (/^[a-zA-Z0-9._:/\\=-]+$/.test(redacted)) {
+    return redacted;
+  }
+
+  return JSON.stringify(redacted);
+}
+
+function formatGitStep(result: {
+  command: string;
+  exitCode: number | null;
+  output: string;
+}) {
+  return [
+    `## ${result.command}`,
+    result.output.trim() || "No output.",
+    result.exitCode === 0 ? "" : `(exit ${result.exitCode ?? "unknown"})`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+function createDefaultBranchName() {
+  const timestamp = new Date()
+    .toISOString()
+    .replace(/[-:]/g, "")
+    .replace(/\.\d{3}Z$/, "");
+
+  return `agent-os/${timestamp}`;
 }
 
 async function exists(filePath: string) {
