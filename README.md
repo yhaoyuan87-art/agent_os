@@ -45,4 +45,21 @@ GITHUB_TOKEN=github_pat_xxx
 GH_TOKEN=github_pat_xxx
 ```
 
-The V1 GitHub tool uses the token for read-only repository checks. Branch creation, commits, pushes, and PR creation are reserved for a later write-enabled GitHub adapter.
+The GitHub tool uses the token for repository checks and the publish workflow.
+After user authorization, Agent OS can run an Agent workflow, run Eval, and create a draft GitHub PR.
+For publish, use a token that can push contents and create pull requests for the
+target repository. Fine-grained tokens should include repository Contents write
+and Pull requests write permissions.
+
+GitHub Publish runs this sequence from the configured project `repoPath`:
+
+```bash
+git checkout -b <branch> # or checkout an existing local branch
+git add --all
+git commit -m "<message>"
+git push -u origin <branch>
+POST /repos/{owner}/{repo}/pulls
+```
+
+The token is read from the environment for the push and PR request. It is not
+stored in the database, and command logs redact the authorization header.

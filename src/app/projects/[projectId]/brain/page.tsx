@@ -114,6 +114,7 @@ export default async function BrainPage({
 
           <section className="grid gap-6 xl:grid-cols-2">
             <form
+              key={selectedDocument.id}
               action={saveAction}
               className="rounded-md border border-slate-200 bg-white"
             >
