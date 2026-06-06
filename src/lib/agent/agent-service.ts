@@ -695,7 +695,7 @@ function renderCodexPrompt(
     toolContext,
     "",
     "Use PASSED tools as available. Treat PARTIAL or NOT_RUN tools as limited and explain any limitation before relying on them.",
-    "GitHub read operations are available only when the GitHub tool is PASSED. GitHub write operations such as commits and PR creation are not enabled in V1.",
+    "GitHub publishing is handled by Agent OS after your run through a reviewed publish plan. Do not create commits, push branches, or open pull requests yourself.",
     "",
     "Final response format:",
     "1. Result: PASS, FAIL, or NO_CHANGE, with one short reason.",

@@ -9,6 +9,7 @@ import {
 import { getEvalGate } from "@/lib/eval/eval-service";
 import { getProject } from "@/lib/projects/project-service";
 import { listTasks } from "@/lib/tasks/task-service";
+import { getGitHubPublishPreview } from "@/lib/tools/tool-service";
 
 type AgentPageProps = {
   params: Promise<{ projectId: string }>;
@@ -22,11 +23,12 @@ export default async function AgentPage({ params }: AgentPageProps) {
     notFound();
   }
 
-  const [runs, tasks, strictGate, partialGate] = await Promise.all([
+  const [runs, tasks, strictGate, partialGate, publishPreview] = await Promise.all([
     listAgentRuns(project.id),
     listTasks(project.id),
     getEvalGate(project.id),
     getEvalGate(project.id, { allowPartial: true }),
+    getGitHubPublishPreview(project.id),
   ]);
   const runAction = runAgentAction.bind(null, project.id);
 
@@ -72,13 +74,14 @@ export default async function AgentPage({ params }: AgentPageProps) {
         </section>
 
         <section className="mt-6 rounded-md border border-slate-200 bg-white p-5">
-          <h2 className="text-lg font-semibold text-slate-950">Run Agent</h2>
+          <h2 className="text-lg font-semibold text-slate-950">
+            Run Agent Workflow
+          </h2>
           <p className="mt-1 text-sm text-slate-600">
-            P5 starts with a safe execution loop. It records context, logs, and
-            git diff state. Write mode requires a selected task and explicit
-            confirmation.
+            Execute a task, optionally run Eval after the Agent finishes, then
+            review the generated GitHub publish plan below.
           </p>
-          <form action={runAction} className="mt-4 grid gap-4 md:grid-cols-5">
+          <form action={runAction} className="mt-4 grid gap-4 md:grid-cols-6">
             <label className="block">
               <span className="text-sm font-medium text-slate-700">Task</span>
               <select
@@ -126,15 +129,155 @@ export default async function AgentPage({ params }: AgentPageProps) {
               <span className="pb-1">Confirm write mode</span>
             </label>
 
-            <div className="flex items-end">
+            <label className="flex items-end gap-2 text-sm text-slate-700">
+              <input
+                name="runEvalAfter"
+                type="checkbox"
+                defaultChecked
+                className="mb-2 h-4 w-4 rounded border-slate-300"
+              />
+              <span className="pb-1">Run Eval after Agent</span>
+            </label>
+
+            <label className="flex items-end gap-2 text-sm text-slate-700">
+              <input
+                name="publishAfterEval"
+                type="checkbox"
+                className="mb-2 h-4 w-4 rounded border-slate-300"
+              />
+              <span className="pb-1">Create draft PR after Eval passes</span>
+            </label>
+
+            <label className="flex items-end gap-2 text-sm text-slate-700">
+              <input
+                name="confirmPublish"
+                type="checkbox"
+                className="mb-2 h-4 w-4 rounded border-slate-300"
+              />
+              <span className="pb-1">Authorize GitHub publish</span>
+            </label>
+
+            <input name="draftPr" type="hidden" value="on" />
+
+            <div className="flex items-end md:col-span-2">
               <button
                 type="submit"
                 className="w-full rounded-md bg-slate-950 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
               >
-                Run Agent
+                Run Agent Workflow
               </button>
             </div>
           </form>
+        </section>
+
+        <section className="mt-6 rounded-md border border-slate-200 bg-white p-5">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div>
+              <h2 className="text-lg font-semibold text-slate-950">
+                GitHub Publish Plan
+              </h2>
+              <p className="mt-1 text-sm text-slate-600">
+                This is the plan Agent OS will use if you enable GitHub publish
+                before starting the workflow. The PR is created automatically
+                only after the Agent completes and Eval passes.
+              </p>
+            </div>
+            <span
+              className={`rounded px-2 py-1 text-xs font-semibold ${
+                strictGate.passed && publishPreview.ready
+                  ? "bg-emerald-50 text-emerald-700"
+                  : "bg-amber-50 text-amber-700"
+              }`}
+            >
+              {strictGate.passed && publishPreview.ready
+                ? "READY TO PUBLISH"
+                : "NOT READY"}
+            </span>
+          </div>
+
+          <div className="mt-4 grid gap-4 md:grid-cols-4">
+            <ReviewItem
+              label="Repository"
+              value={
+                publishPreview.repository
+                  ? `${publishPreview.repository.owner}/${publishPreview.repository.repo}`
+                  : "Not detected"
+              }
+            />
+            <ReviewItem
+              label="Current Branch"
+              value={publishPreview.currentBranch ?? "Unknown"}
+            />
+            <ReviewItem
+              label="Eval Gate"
+              value={strictGate.passed ? "PASSED" : strictGate.summary}
+            />
+            <ReviewItem
+              label="Publishable Files"
+              value={String(publishPreview.changeCount)}
+            />
+          </div>
+
+          {publishPreview.blockers.length || !strictGate.passed ? (
+            <div className="mt-4 rounded-md border border-amber-200 bg-amber-50 p-4">
+              <h3 className="text-sm font-semibold text-amber-900">
+                Publish Blockers
+              </h3>
+              <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-amber-800">
+                {!strictGate.passed ? <li>{strictGate.summary}</li> : null}
+                {publishPreview.blockers.map((blocker) => (
+                  <li key={blocker}>{blocker}</li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+
+          <div className="mt-4 grid gap-4 lg:grid-cols-2">
+            <div className="rounded-md border border-slate-200 bg-slate-50 p-4">
+              <h3 className="text-sm font-semibold text-slate-950">
+                Files Included
+              </h3>
+              <pre className="mt-3 max-h-52 overflow-auto rounded-md bg-slate-950 p-3 text-xs leading-5 text-slate-100">
+                {publishPreview.changes.length
+                  ? publishPreview.changes.join("\n")
+                  : "No publishable changes detected."}
+              </pre>
+            </div>
+
+            <div className="rounded-md border border-slate-200 bg-slate-50 p-4">
+              <h3 className="text-sm font-semibold text-slate-950">
+                Agent-Generated PR
+              </h3>
+              <dl className="mt-3 space-y-3 text-sm">
+                <PublishPlanItem
+                  label="Branch"
+                  value={publishPreview.suggestedBranch}
+                />
+                <PublishPlanItem
+                  label="Title"
+                  value={publishPreview.suggestedPrTitle}
+                />
+              </dl>
+            </div>
+          </div>
+
+          {publishPreview.excludedChangeCount ? (
+            <div className="mt-4 rounded-md border border-slate-200 bg-slate-50 p-4">
+              <h3 className="text-sm font-semibold text-slate-950">
+                Excluded from Publish
+              </h3>
+              <pre className="mt-3 max-h-40 overflow-auto rounded-md bg-slate-100 p-3 text-xs leading-5 text-slate-700">
+                {publishPreview.excludedChanges.join("\n")}
+              </pre>
+            </div>
+          ) : null}
+
+          <div className="mt-5 rounded-md border border-slate-200 bg-slate-50 p-4 text-sm text-slate-600">
+            Enable <span className="font-medium text-slate-900">Create draft PR after Eval passes</span>{" "}
+            and <span className="font-medium text-slate-900">Authorize GitHub publish</span>{" "}
+            in the workflow form above to let Agent OS publish this plan after
+            the Agent run succeeds.
+          </div>
         </section>
 
         <section className="mt-6 space-y-4">
@@ -295,6 +438,28 @@ function statusClass(status: string) {
   }
 
   return "text-slate-500";
+}
+
+function ReviewItem({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="rounded-md border border-slate-200 bg-slate-50 p-3">
+      <p className="text-xs font-semibold uppercase text-slate-500">{label}</p>
+      <p className="mt-1 break-all text-sm font-medium text-slate-800">
+        {value}
+      </p>
+    </div>
+  );
+}
+
+function PublishPlanItem({ label, value }: { label: string; value: string }) {
+  return (
+    <div>
+      <dt className="text-xs font-semibold uppercase text-slate-500">
+        {label}
+      </dt>
+      <dd className="mt-1 break-all font-medium text-slate-900">{value}</dd>
+    </div>
+  );
 }
 
 function formatDate(date: Date) {

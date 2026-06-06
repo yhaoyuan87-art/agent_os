@@ -46,6 +46,7 @@ GH_TOKEN=github_pat_xxx
 ```
 
 The GitHub tool uses the token for repository checks and the publish workflow.
+After user authorization, Agent OS can run an Agent workflow, run Eval, and create a draft GitHub PR.
 For publish, use a token that can push contents and create pull requests for the
 target repository. Fine-grained tokens should include repository Contents write
 and Pull requests write permissions.
