@@ -1,0 +1,148 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Get a free hosted Postgres database in seconds: `npx create-db`
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Project {
+  id            String   @id @default(cuid())
+  name          String
+  slug          String   @unique
+  description   String?
+  repoPath      String?
+  githubRepoUrl String?
+  brainRoot     String?
+  agentRoot     String?
+  status        String   @default("ACTIVE")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  brainDocuments BrainDocument[]
+  tasks          Task[]
+  evalResults    EvalResult[]
+  agentRuns      AgentRun[]
+  toolRuns       ToolRun[]
+
+  @@index([status])
+  @@index([createdAt])
+}
+
+model Task {
+  id          String    @id @default(cuid())
+  projectId   String
+  title       String
+  description String?
+  status      String    @default("TODO")
+  priority    String    @default("MEDIUM")
+  source      String    @default("MANUAL")
+  taskPath    String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  completedAt DateTime?
+
+  project Project       @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  history TaskHistory[]
+  evalResults EvalResult[]
+  agentRuns   AgentRun[]
+
+  @@index([projectId, status])
+  @@index([projectId, priority])
+  @@index([createdAt])
+}
+
+model EvalResult {
+  id         String   @id @default(cuid())
+  projectId  String
+  taskId     String?
+  runId      String?
+  type       String
+  status     String
+  command    String?
+  output     String?
+  durationMs Int?
+  createdAt  DateTime @default(now())
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  task    Task?   @relation(fields: [taskId], references: [id], onDelete: SetNull)
+
+  @@index([projectId, createdAt])
+  @@index([projectId, type])
+  @@index([taskId])
+}
+
+model AgentRun {
+  id          String    @id @default(cuid())
+  projectId   String
+  taskId      String?
+  provider    String    @default("codex")
+  mode        String    @default("DRY_RUN")
+  status      String    @default("PENDING")
+  command     String?
+  log         String?
+  diffSummary String?
+  diff        String?
+  error       String?
+  startedAt   DateTime?
+  completedAt DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  task    Task?   @relation(fields: [taskId], references: [id], onDelete: SetNull)
+
+  @@index([projectId, createdAt])
+  @@index([projectId, status])
+  @@index([taskId])
+}
+
+model ToolRun {
+  id         String   @id @default(cuid())
+  projectId  String
+  toolId     String
+  status     String
+  command    String?
+  output     String?
+  durationMs Int?
+  createdAt  DateTime @default(now())
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, createdAt])
+  @@index([projectId, toolId])
+}
+
+model TaskHistory {
+  id         String   @id @default(cuid())
+  taskId     String
+  fromStatus String?
+  toStatus   String
+  note       String?
+  createdAt  DateTime @default(now())
+
+  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@index([taskId, createdAt])
+}
+
+model BrainDocument {
+  id        String   @id @default(cuid())
+  projectId String
+  type      String
+  path      String
+  version   Int      @default(1)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, path])
+  @@index([projectId, type])
+}
