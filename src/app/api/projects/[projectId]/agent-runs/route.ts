@@ -1,3 +1,4 @@
+import { summarizeAgentRunsForClient } from "@/lib/agent/agent-run-presenter";
 import { listAgentRuns, runAgentTask } from "@/lib/agent/agent-service";
 
 type AgentRunsRouteContext = {
@@ -9,7 +10,7 @@ export async function GET(_request: Request, context: AgentRunsRouteContext) {
     const { projectId } = await context.params;
     const runs = await listAgentRuns(projectId);
 
-    return Response.json({ runs });
+    return Response.json({ runs: summarizeAgentRunsForClient(runs) });
   } catch (error) {
     return Response.json(
       { error: error instanceof Error ? error.message : "Invalid request." },

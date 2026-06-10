@@ -4,6 +4,7 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { AgentRun, Project, Task } from "@prisma/client";
+import { estimateAgentUsage, type AgentUsage } from "@/lib/agent/agent-usage";
 import { getEvalGate, getEvalWorkspace } from "@/lib/eval/eval-service";
 import { getToolHealth } from "@/lib/tools/tool-service";
 import { prisma } from "@/lib/db/prisma";
@@ -33,6 +34,7 @@ type RunAgentOptions = {
   useCodexCli?: boolean;
   executionMode?: string | null;
   confirmWrite?: boolean;
+  bypassEvalGate?: boolean;
 };
 
 type ExecutionContext = {
@@ -41,6 +43,7 @@ type ExecutionContext = {
   workspace: string;
   mode: AgentExecutionMode;
   tools: AgentToolContextItem[];
+  skillSetupLog?: string;
 };
 
 type ExecutionResult = {
@@ -49,6 +52,7 @@ type ExecutionResult = {
   diffSummary: string | null;
   diff?: string | null;
   failed?: boolean;
+  usage?: AgentUsage;
 };
 
 type AgentExecutionMode =
@@ -69,9 +73,12 @@ type ExecutionProvider = {
 };
 
 const COMMAND_TIMEOUT_MS = 3 * 60 * 1000;
-const CODEX_CLI_TIMEOUT_MS = 5 * 60 * 1000;
-const STALE_RUN_TIMEOUT_MS = 10 * 60 * 1000;
+const CODEX_CLI_TIMEOUT_MS = 3 * 60 * 60 * 1000;
+const STALE_RUN_TIMEOUT_MS = CODEX_CLI_TIMEOUT_MS + 10 * 60 * 1000;
+const ACTIVE_PROCESS_GRACE_MS = 5 * 60 * 1000;
 const DEFAULT_CODEX_CLI_MODEL = "gpt-5.5";
+const DEFAULT_AGENT_PROXY = "http://127.0.0.1:10808";
+let cachedDefaultProxyReachable: boolean | null = null;
 
 export async function listAgentRuns(projectId: string) {
   return prisma.agentRun.findMany({
@@ -100,7 +107,7 @@ export async function runAgentTask(
     return activeRun;
   }
 
-  if (!gate.passed) {
+  if (!options.bypassEvalGate && !gate.passed) {
     return prisma.agentRun.create({
       data: {
         projectId,
@@ -157,6 +164,10 @@ export async function runAgentTask(
 
   const provider = getExecutionProvider(getProviderId(options));
   const tools = await getAgentToolContext(projectId);
+  const skillSetupLog =
+    mode === AGENT_EXECUTION_MODES.CODEX_WRITE
+      ? await ensureProjectUiSkills(workspace)
+      : "";
   const run = await prisma.agentRun.create({
     data: {
       projectId,
@@ -176,6 +187,7 @@ export async function runAgentTask(
       workspace,
       mode,
       tools,
+      skillSetupLog,
     });
 
     return prisma.agentRun.update({
@@ -189,6 +201,10 @@ export async function runAgentTask(
         diffSummary: result.diffSummary,
         diff: result.diff,
         error: result.failed ? result.log : null,
+        promptTokens: result.usage?.promptTokens,
+        outputTokens: result.usage?.outputTokens,
+        totalTokens: result.usage?.totalTokens,
+        estimatedTokens: result.usage?.estimatedTokens ?? false,
         completedAt: new Date(),
       },
       include: { task: true },
@@ -226,7 +242,7 @@ function createCodexProvider(): ExecutionProvider {
   return {
     id: EXECUTION_PROVIDERS.CODEX_DRY_RUN,
     label: "Codex Dry Run",
-    execute: async ({ project, task, workspace, tools }) => {
+    execute: async ({ project, task, workspace, tools, skillSetupLog }) => {
       const gitProbe = await runCommand("git rev-parse --is-inside-work-tree", workspace);
       const toolContext = formatToolContext(tools);
 
@@ -243,6 +259,10 @@ function createCodexProvider(): ExecutionProvider {
             "## Tool Context",
             "",
             toolContext,
+            "",
+            "## UI Skill Setup",
+            "",
+            skillSetupLog || "Dry run did not install UI skills.",
             "",
             "No git repository was detected in this workspace.",
             "Agent OS can still use the project path, but diff tracking needs a git repository.",
@@ -263,6 +283,10 @@ function createCodexProvider(): ExecutionProvider {
         "## Tool Context",
         "",
         toolContext,
+        "",
+        "## UI Skill Setup",
+        "",
+        skillSetupLog || "Dry run did not install UI skills.",
         "",
         "This P5 provider records execution context and repository state only.",
         "Automatic code modification will be introduced after the execution loop is reviewed.",
@@ -290,7 +314,7 @@ function createCodexCliProvider(): ExecutionProvider {
   return {
     id: EXECUTION_PROVIDERS.CODEX_CLI,
     label: "Codex CLI",
-    execute: async ({ project, task, workspace, mode, tools }) => {
+    execute: async ({ project, task, workspace, mode, tools, skillSetupLog }) => {
       const outputFile = path.join(
         os.tmpdir(),
         `agent-os-codex-${randomUUID()}.txt`,
@@ -318,7 +342,7 @@ function createCodexCliProvider(): ExecutionProvider {
         "--skip-git-repo-check",
         "--output-last-message",
         outputFile,
-        prompt,
+        "-",
       ];
       const model = optionalText(process.env.CODEX_CLI_MODEL) ?? DEFAULT_CODEX_CLI_MODEL;
 
@@ -332,12 +356,14 @@ function createCodexCliProvider(): ExecutionProvider {
         args,
         workspace,
         CODEX_CLI_TIMEOUT_MS,
+        prompt,
       );
       const lastMessage = await readOptionalTextFile(outputFile);
       await fs.rm(outputFile, { force: true });
       const diff = await collectGitDiff(workspace);
+      const usage = estimateAgentUsage(prompt, execution.output, lastMessage);
 
-      const command = `${executable} ${args.map(formatCliArg).join(" ")}`;
+      const command = `${executable} ${args.map(formatCliArg).join(" ")} < prompt via stdin`;
       const log = [
         "# Codex CLI",
         "",
@@ -352,6 +378,14 @@ function createCodexCliProvider(): ExecutionProvider {
         "## Tool Context",
         "",
         toolContext,
+        "",
+        "## UI Skill Setup",
+        "",
+        skillSetupLog || "No UI skill setup log.",
+        "",
+        "## Token Usage",
+        "",
+        `${usage.estimatedTokens ? "Estimated" : "Measured"} prompt=${usage.promptTokens}, output=${usage.outputTokens}, total=${usage.totalTokens}`,
         "",
         "## Last Message",
         "",
@@ -371,6 +405,7 @@ function createCodexCliProvider(): ExecutionProvider {
             : lastMessage || execution.output.trim() || "No diff.",
         diff: diff.full,
         failed: execution.exitCode !== 0,
+        usage,
       };
     },
   };
@@ -481,11 +516,11 @@ function runCommand(command: string, cwd: string) {
       });
     }, COMMAND_TIMEOUT_MS);
 
-    child.stdout.on("data", (data: Buffer) => {
+    child.stdout?.on("data", (data: Buffer) => {
       output += data.toString();
     });
 
-    child.stderr.on("data", (data: Buffer) => {
+    child.stderr?.on("data", (data: Buffer) => {
       output += data.toString();
     });
 
@@ -522,12 +557,13 @@ function runExecutable(
   args: string[],
   cwd: string,
   timeoutMs = COMMAND_TIMEOUT_MS,
+  input?: string,
 ) {
   return new Promise<{ exitCode: number | null; output: string }>((resolve) => {
     const child = spawn(executable, args, {
       cwd,
       shell: false,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: [input ? "pipe" : "ignore", "pipe", "pipe"],
       windowsHide: true,
       env: createAgentEnvironment(),
       detached: process.platform !== "win32",
@@ -544,13 +580,17 @@ function runExecutable(
       });
     }, timeoutMs);
 
-    child.stdout.on("data", (data: Buffer) => {
+    child.stdout?.on("data", (data: Buffer) => {
       output += data.toString();
     });
 
-    child.stderr.on("data", (data: Buffer) => {
+    child.stderr?.on("data", (data: Buffer) => {
       output += data.toString();
     });
+
+    if (input && child.stdin) {
+      child.stdin.end(input, "utf8");
+    }
 
     child.on("error", (error) => {
       if (settled) {
@@ -595,6 +635,23 @@ function createAgentEnvironment(): NodeJS.ProcessEnv {
     ...process.env,
     CI: "1",
   };
+  const agentProxy = resolveAgentProxy();
+
+  if (agentProxy) {
+    environment.ALL_PROXY = agentProxy;
+    environment.HTTPS_PROXY = agentProxy;
+    environment.HTTP_PROXY = agentProxy;
+    environment.all_proxy = agentProxy;
+    environment.https_proxy = agentProxy;
+    environment.http_proxy = agentProxy;
+  } else {
+    delete environment.ALL_PROXY;
+    delete environment.HTTPS_PROXY;
+    delete environment.HTTP_PROXY;
+    delete environment.all_proxy;
+    delete environment.https_proxy;
+    delete environment.http_proxy;
+  }
 
   for (const key of Object.keys(environment)) {
     if (key.toLowerCase() === "node_env") {
@@ -603,6 +660,53 @@ function createAgentEnvironment(): NodeJS.ProcessEnv {
   }
 
   return environment;
+}
+
+function resolveAgentProxy() {
+  const configuredProxy = optionalText(process.env.AGENTOS_AGENT_PROXY);
+
+  if (configuredProxy) {
+    return configuredProxy.toLowerCase() === "none" ? null : configuredProxy;
+  }
+
+  return isDefaultAgentProxyReachable() ? DEFAULT_AGENT_PROXY : null;
+}
+
+function isDefaultAgentProxyReachable() {
+  if (cachedDefaultProxyReachable !== null) {
+    return cachedDefaultProxyReachable;
+  }
+
+  const probe = spawnSync(
+    "powershell.exe",
+    [
+      "-NoProfile",
+      "-Command",
+      [
+        "$client = [System.Net.Sockets.TcpClient]::new();",
+        "try {",
+        "  $iar = $client.BeginConnect('127.0.0.1',10808,$null,$null);",
+        "  if (-not $iar.AsyncWaitHandle.WaitOne(500,$false)) { exit 1 }",
+        "  $client.EndConnect($iar);",
+        "  exit 0",
+        "} catch {",
+        "  exit 1",
+        "} finally {",
+        "  $client.Close()",
+        "}",
+      ].join(" "),
+    ],
+    {
+      encoding: "utf8",
+      timeout: 1500,
+      windowsHide: true,
+      stdio: "ignore",
+    },
+  );
+
+  cachedDefaultProxyReachable = probe.status === 0;
+
+  return cachedDefaultProxyReachable;
 }
 
 function getProviderId(options: RunAgentOptions) {
@@ -694,6 +798,17 @@ function renderCodexPrompt(
     "Available Agent OS tools:",
     toolContext,
     "",
+    "Mandatory frontend quality policy:",
+    "- Every generated or modified frontend must use both UI quality systems: taste-skill for design direction and impeccable for audit/polish/harden.",
+    "- If .agents/skills contains design-taste-frontend or impeccable, explicitly follow those skills for UI work.",
+    "- AgentOS expects product-grade UI, not a thin static shell: domain-specific data, real interactions, responsive layout, accessible states, visible focus, polished typography, and no generic AI-purple dashboard defaults.",
+    "- If the project has no UI, explain why this task has no frontend surface; otherwise UI quality is part of DONE.",
+    "",
+    "Before implementing, read the Brain documents and any README/package files in the workspace so the change follows the confirmed product intent.",
+    "If the task touches UI, deliver a polished product-grade interface: strong visual hierarchy, responsive layout, refined spacing, accessible controls, useful empty/error states, and domain-specific copy. Avoid generic placeholder dashboards.",
+    "For every UI task, include keyboard focus styles, accessible button/link states such as aria labels or aria-pressed where relevant, responsive media rules, and a real empty/error state. Verify the rendered interaction path when possible.",
+    "When implementing search for a data-driven UI, search across the visible primary label/title/name plus important metadata and notes, not only a narrow description field. Placeholder examples must return matching visible items.",
+    "For static HTML tasks, make sure index.html includes lang, viewport, main, h1, app.js, styles.css; app.js includes structured unique seed data when a data-driven MVP is requested; styles.css includes @media and focus styling.",
     "Use PASSED tools as available. Treat PARTIAL or NOT_RUN tools as limited and explain any limitation before relying on them.",
     "GitHub publishing is handled by Agent OS after your run through a reviewed publish plan. Do not create commits, push branches, or open pull requests yourself.",
     "",
@@ -759,6 +874,154 @@ async function readOptionalTextFile(filePath: string) {
   }
 }
 
+async function ensureProjectUiSkills(workspace: string) {
+  const logs: string[] = [];
+  const skillsRoot = path.join(workspace, ".agents", "skills");
+
+  try {
+    await fs.mkdir(skillsRoot, { recursive: true });
+  } catch (error) {
+    return `UI skill setup skipped: ${
+      error instanceof Error ? error.message : "cannot create .agents/skills"
+    }`;
+  }
+
+  const impeccableSource = await resolveImpeccableSkillSource().catch((error) => {
+    logs.push(
+      `impeccable source lookup failed: ${
+        error instanceof Error ? error.message : "unknown error"
+      }`,
+    );
+    return null;
+  });
+  const tasteSource = await resolveTasteSkillSource().catch((error) => {
+    logs.push(
+      `taste-skill source lookup failed: ${
+        error instanceof Error ? error.message : "unknown error"
+      }`,
+    );
+    return null;
+  });
+
+  if (impeccableSource) {
+    await copySkillDirectory(
+      impeccableSource,
+      path.join(skillsRoot, "impeccable"),
+      logs,
+      "impeccable",
+    );
+  } else {
+    logs.push("impeccable skill source not found; prompt-level rules still apply.");
+  }
+
+  if (tasteSource) {
+    await copySkillDirectory(
+      tasteSource,
+      path.join(skillsRoot, "design-taste-frontend"),
+      logs,
+      "design-taste-frontend",
+    );
+  } else {
+    logs.push("taste-skill source not found; prompt-level rules still apply.");
+  }
+
+  return logs.join("\n");
+}
+
+async function resolveImpeccableSkillSource() {
+  const candidates = [
+    path.join(os.tmpdir(), "agentos-skill-check-impeccable", ".agents", "skills", "impeccable"),
+    path.join(os.tmpdir(), "agentos-skill-check-impeccable", "skill"),
+  ];
+  const existing = await firstExistingDirectory(candidates);
+
+  if (existing) {
+    return existing;
+  }
+
+  const cacheRoot = path.join(os.tmpdir(), "agentos-ui-skills", "impeccable");
+  await ensureGitClone("https://github.com/pbakaus/impeccable.git", cacheRoot);
+  return firstExistingDirectory([
+    path.join(cacheRoot, ".agents", "skills", "impeccable"),
+    path.join(cacheRoot, "skill"),
+  ]);
+}
+
+async function resolveTasteSkillSource() {
+  const candidates = [
+    path.join(os.tmpdir(), "agentos-skill-check-taste", "skills", "taste-skill"),
+    path.join(os.tmpdir(), "agentos-skill-check-taste", "skills", "gpt-tasteskill"),
+  ];
+  const existing = await firstExistingDirectory(candidates);
+
+  if (existing) {
+    return existing;
+  }
+
+  const cacheRoot = path.join(os.tmpdir(), "agentos-ui-skills", "taste-skill");
+  await ensureGitClone("https://github.com/Leonxlnx/taste-skill.git", cacheRoot);
+  return firstExistingDirectory([
+    path.join(cacheRoot, "skills", "taste-skill"),
+    path.join(cacheRoot, "skills", "gpt-tasteskill"),
+  ]);
+}
+
+async function copySkillDirectory(
+  source: string,
+  destination: string,
+  logs: string[],
+  label: string,
+) {
+  try {
+    await fs.rm(destination, { recursive: true, force: true });
+    await fs.cp(source, destination, { recursive: true });
+    logs.push(`${label} installed at ${path.relative(path.dirname(destination), destination)}.`);
+  } catch (error) {
+    logs.push(
+      `${label} setup failed: ${
+        error instanceof Error ? error.message : "unknown error"
+      }`,
+    );
+  }
+}
+
+async function ensureGitClone(url: string, destination: string) {
+  if (await directoryExists(destination)) {
+    return;
+  }
+
+  await fs.mkdir(path.dirname(destination), { recursive: true });
+  const result = await runExecutable(
+    "git",
+    ["clone", "--depth", "1", url, destination],
+    path.dirname(destination),
+    60 * 1000,
+  );
+
+  if (result.exitCode !== 0) {
+    throw new Error(result.output || `git clone failed for ${url}`);
+  }
+}
+
+async function firstExistingDirectory(candidates: string[]) {
+  for (const candidate of candidates) {
+    if (await directoryExists(candidate)) {
+      return candidate;
+    }
+  }
+
+  return null;
+}
+
+async function directoryExists(directory: string) {
+  try {
+    const stat = await fs.stat(directory);
+    return stat.isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 function formatCliArg(value: string) {
   if (/^[a-zA-Z0-9._:/\\=-]+$/.test(value)) {
     return value;
@@ -806,12 +1069,9 @@ async function getProjectOrThrow(projectId: string) {
   return project;
 }
 
-async function getActiveAgentRun(projectId: string) {
+export async function getActiveAgentRun(projectId: string) {
   const activeRun = await prisma.agentRun.findFirst({
-    where: {
-      projectId,
-      status: AGENT_RUN_STATUSES.RUNNING,
-    },
+    where: getActiveAgentRunWhere(projectId),
     include: { task: true },
     orderBy: { createdAt: "desc" },
   });
@@ -823,7 +1083,7 @@ async function getActiveAgentRun(projectId: string) {
   const startedAt = activeRun.startedAt ?? activeRun.createdAt;
   const isStale = Date.now() - startedAt.getTime() > STALE_RUN_TIMEOUT_MS;
 
-  if (!isStale) {
+  if (!isStale && (await isActiveRunStillAlive(projectId, activeRun, startedAt))) {
     return activeRun;
   }
 
@@ -831,15 +1091,73 @@ async function getActiveAgentRun(projectId: string) {
     where: { id: activeRun.id },
     data: {
       status: AGENT_RUN_STATUSES.FAILED,
-      error: "Agent run marked failed because it was left running for too long.",
+      error: "Agent run marked failed because the backing process is no longer active.",
       log:
         activeRun.log ??
-        "Agent run marked failed because it was left running for too long.",
+        "Agent run marked failed because the backing process is no longer active.",
       completedAt: new Date(),
     },
   });
 
   return null;
+}
+
+async function isActiveRunStillAlive(
+  projectId: string,
+  activeRun: AgentRun,
+  startedAt: Date,
+) {
+  if (Date.now() - startedAt.getTime() <= ACTIVE_PROCESS_GRACE_MS) {
+    return true;
+  }
+
+  if (activeRun.provider !== EXECUTION_PROVIDERS.CODEX_CLI) {
+    return true;
+  }
+
+  if (process.platform !== "win32") {
+    return true;
+  }
+
+  const project = await prisma.project.findUnique({
+    where: { id: projectId },
+    select: { repoPath: true },
+  });
+  const workspace = project?.repoPath ? path.resolve(project.repoPath) : null;
+
+  if (!workspace) {
+    return false;
+  }
+
+  return hasWindowsCodexProcessForWorkspace(workspace);
+}
+
+function hasWindowsCodexProcessForWorkspace(workspace: string) {
+  const escapedWorkspace = workspace.replace(/'/g, "''");
+  const command = [
+    "$workspace = '" + escapedWorkspace + "';",
+    "Get-CimInstance Win32_Process |",
+    "Where-Object { $_.Name -ieq 'codex.exe' -and $_.CommandLine -like \"*$workspace*\" } |",
+    "Select-Object -First 1 -ExpandProperty ProcessId",
+  ].join(" ");
+  const result = spawnSync(
+    "powershell.exe",
+    ["-NoProfile", "-Command", command],
+    {
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 5000,
+    },
+  );
+
+  return result.status === 0 && Boolean(result.stdout.trim());
+}
+
+function getActiveAgentRunWhere(projectId: string) {
+  return {
+    projectId,
+    status: { in: [AGENT_RUN_STATUSES.PENDING, AGENT_RUN_STATUSES.RUNNING] },
+  };
 }
 
 async function getTaskOrThrow(projectId: string, taskId: string) {
@@ -887,3 +1205,13 @@ export function formatRunDuration(run: AgentRun) {
 
   return `${(durationMs / 1000).toFixed(1)}s`;
 }
+
+export const agentServiceTestHooks = {
+  getActiveAgentRunWhere,
+  hasWindowsCodexProcessForWorkspace,
+  createAgentEnvironment,
+  resolveAgentProxy,
+  ACTIVE_PROCESS_GRACE_MS,
+  CODEX_CLI_TIMEOUT_MS,
+  STALE_RUN_TIMEOUT_MS,
+};

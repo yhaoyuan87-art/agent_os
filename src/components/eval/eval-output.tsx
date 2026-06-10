@@ -4,8 +4,8 @@ type EvalOutputProps = {
 
 export function EvalOutput({ output }: EvalOutputProps) {
   return (
-    <pre className="max-h-80 overflow-auto rounded-md bg-slate-950 p-4 text-xs leading-5 text-slate-100">
-      {output || "No output."}
+    <pre className="max-h-80 max-w-full overflow-auto whitespace-pre-wrap break-words rounded-md border border-white/10 bg-black/60 p-4 text-xs leading-5 text-[#d9f6e8]">
+      {output || "无输出。"}
     </pre>
   );
 }

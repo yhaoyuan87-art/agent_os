@@ -1,13 +1,15 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import type { CSSProperties } from "react";
 import { runAgentAction } from "@/app/projects/[projectId]/agent/actions";
+import { AgentRunHistory } from "@/components/agent/agent-run-history";
+import { AgentStatusBadge } from "@/components/agent/agent-status-badge";
 import { AppHeader } from "@/components/layout/app-header";
-import {
-  formatRunDuration,
-  listAgentRuns,
-} from "@/lib/agent/agent-service";
+import { ProjectModuleNav } from "@/components/projects/project-module-nav";
+import { summarizeAgentRunsForClient } from "@/lib/agent/agent-run-presenter";
+import { listAgentRuns } from "@/lib/agent/agent-service";
 import { getEvalGate } from "@/lib/eval/eval-service";
-import { getProject } from "@/lib/projects/project-service";
+import { getProjectSummary } from "@/lib/projects/project-query-service";
 import { listTasks } from "@/lib/tasks/task-service";
 import { getGitHubPublishPreview } from "@/lib/tools/tool-service";
 
@@ -17,7 +19,7 @@ type AgentPageProps = {
 
 export default async function AgentPage({ params }: AgentPageProps) {
   const { projectId } = await params;
-  const project = await getProject(projectId);
+  const project = await getProjectSummary(projectId);
 
   if (!project) {
     notFound();
@@ -35,195 +37,124 @@ export default async function AgentPage({ params }: AgentPageProps) {
   return (
     <>
       <AppHeader />
-      <main className="mx-auto w-full max-w-6xl flex-1 px-6 py-8">
-        <div className="mb-6 flex items-start justify-between gap-4">
+      <main className="ao-page ao-module-page flex-1">
+        <div className="ao-page-header ao-enter">
           <div>
-            <Link
-              href={`/projects/${project.id}`}
-              className="text-sm text-slate-600 hover:text-slate-950"
-            >
-              Back to project
+            <Link href={`/projects/${project.id}`} className="ao-back-link">
+              返回项目
             </Link>
-            <h1 className="mt-4 text-3xl font-semibold text-slate-950">
-              Agent
-            </h1>
-            <p className="mt-2 max-w-3xl text-sm text-slate-600">
-              Execute project tasks through a single Agent and pluggable
-              execution providers.
+            <p className="ao-label mt-5">执行中枢</p>
+            <h1 className="ao-title mt-3 text-4xl">Agent 工作台</h1>
+            <p className="ao-copy mt-3 max-w-3xl text-sm">
+              运行 Codex CLI，监督任务状态、日志、token、diff 和 PR 发布计划。
             </p>
           </div>
-          <div className="rounded-md border border-slate-200 bg-white px-4 py-3 text-right text-xs text-slate-500">
-            <p className="font-medium text-slate-700">Provider</p>
-            <p className="mt-1">CodexProvider</p>
-            <p className="mt-2 font-medium text-slate-700">Mode</p>
-            <p className="mt-1">Dry run / read only / write</p>
+          <div className="w-full max-w-sm">
+            <AgentStatusBadge
+              activeRun={project.activeRun}
+              latestRun={project.latestRun}
+              totalTokens={project.totalTokens}
+            />
           </div>
         </div>
 
-        <section className="grid gap-4 md:grid-cols-2">
-          <GateCard
-            title="Strict Gate"
-            passed={strictGate.passed}
-            summary={strictGate.summary}
-          />
-          <GateCard
-            title="Allow Partial Gate"
-            passed={partialGate.passed}
-            summary={partialGate.summary}
-          />
+        <ProjectModuleNav projectId={project.id} active="agent" />
+
+        <section className="ao-v2-command-deck ao-enter" style={{ "--i": 1 } as CSSProperties}>
+          <div className="ao-v2-command-copy">
+            <span>AGENT EXECUTION DECK</span>
+            <h2>
+              <span>先看门禁，</span>
+              <span>再放行 Agent。</span>
+            </h2>
+            <p>
+              这里把任务、Eval、GitHub 发布计划合成一张执行仪表盘，避免盲点运行。
+            </p>
+          </div>
+          <div className="ao-v2-command-metrics">
+            <CommandMetric label="任务池" value={String(tasks.length)} tone="cyan" />
+            <CommandMetric label="运行记录" value={String(runs.length)} tone="amber" />
+            <CommandMetric label="严格 Eval" value={strictGate.passed ? "通过" : "阻塞"} tone={strictGate.passed ? "cyan" : "red"} />
+            <CommandMetric label="PR 发布" value={publishPreview.ready ? "就绪" : "待处理"} tone={publishPreview.ready ? "cyan" : "amber"} />
+          </div>
         </section>
 
-        <section className="mt-6 rounded-md border border-slate-200 bg-white p-5">
-          <h2 className="text-lg font-semibold text-slate-950">
-            Run Agent Workflow
-          </h2>
-          <p className="mt-1 text-sm text-slate-600">
-            Execute a task, optionally run Eval after the Agent finishes, then
-            review the generated GitHub publish plan below.
-          </p>
-          <form action={runAction} className="mt-4 grid gap-4 md:grid-cols-6">
-            <label className="block">
-              <span className="text-sm font-medium text-slate-700">Task</span>
-              <select
-                name="taskId"
-                className="mt-2 w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-950 outline-none focus:border-slate-900"
-              >
-                <option value="">Auto select active task</option>
+        <section className="grid gap-4 md:grid-cols-2">
+          <GateCard title="严格 Eval 门禁" passed={strictGate.passed} summary={strictGate.summary} />
+          <GateCard title="允许 Partial 门禁" passed={partialGate.passed} summary={partialGate.summary} />
+        </section>
+
+        <section className="ao-panel ao-enter mt-6 p-5" style={{ "--i": 1 } as CSSProperties}>
+          <p className="ao-label">运行任务</p>
+          <h2 className="mt-2 text-xl font-bold text-white">启动 Agent 工作流</h2>
+          <form action={runAction} className="mt-5 grid gap-4 md:grid-cols-6">
+            <label className="block md:col-span-2">
+              <span className="ao-label">任务</span>
+              <select name="taskId" className="ao-input mt-2">
+                <option value="">自动选择当前活跃任务</option>
                 {tasks.map((task) => (
                   <option key={task.id} value={task.id}>
-                    {task.title}
+                    {task.title}（{formatTaskStatus(task.status)}）
                   </option>
                 ))}
               </select>
             </label>
 
             <label className="block">
-              <span className="text-sm font-medium text-slate-700">
-                Execution Mode
-              </span>
-              <select
-                name="executionMode"
-                className="mt-2 w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-950 outline-none focus:border-slate-900"
-              >
+              <span className="ao-label">执行模式</span>
+              <select name="executionMode" className="ao-input mt-2">
                 <option value="DRY_RUN">Dry Run</option>
-                <option value="CODEX_READ_ONLY">Codex Read Only</option>
-                <option value="CODEX_WRITE">Codex Write</option>
+                <option value="CODEX_READ_ONLY">Codex 只读</option>
+                <option value="CODEX_WRITE">Codex 写入</option>
               </select>
             </label>
 
-            <label className="flex items-end gap-2 text-sm text-slate-700">
-              <input
-                name="allowPartial"
-                type="checkbox"
-                className="mb-2 h-4 w-4 rounded border-slate-300"
-              />
-              <span className="pb-1">Allow PARTIAL Eval gate</span>
-            </label>
-
-            <label className="flex items-end gap-2 text-sm text-slate-700">
-              <input
-                name="confirmWrite"
-                type="checkbox"
-                className="mb-2 h-4 w-4 rounded border-slate-300"
-              />
-              <span className="pb-1">Confirm write mode</span>
-            </label>
-
-            <label className="flex items-end gap-2 text-sm text-slate-700">
-              <input
-                name="runEvalAfter"
-                type="checkbox"
-                defaultChecked
-                className="mb-2 h-4 w-4 rounded border-slate-300"
-              />
-              <span className="pb-1">Run Eval after Agent</span>
-            </label>
-
-            <label className="flex items-end gap-2 text-sm text-slate-700">
-              <input
-                name="publishAfterEval"
-                type="checkbox"
-                className="mb-2 h-4 w-4 rounded border-slate-300"
-              />
-              <span className="pb-1">Create draft PR after Eval passes</span>
-            </label>
-
-            <label className="flex items-end gap-2 text-sm text-slate-700">
-              <input
-                name="confirmPublish"
-                type="checkbox"
-                className="mb-2 h-4 w-4 rounded border-slate-300"
-              />
-              <span className="pb-1">Authorize GitHub publish</span>
-            </label>
+            <Checkbox name="allowPartial" label="允许 Partial Eval" />
+            <Checkbox name="confirmWrite" label="授权写入" />
+            <Checkbox name="runEvalAfter" label="完成后 Eval" defaultChecked />
+            <Checkbox name="publishAfterEval" label="通过后创建 PR" />
+            <Checkbox name="confirmPublish" label="授权 GitHub 发布" />
 
             <input name="draftPr" type="hidden" value="on" />
 
             <div className="flex items-end md:col-span-2">
-              <button
-                type="submit"
-                className="w-full rounded-md bg-slate-950 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
-              >
-                Run Agent Workflow
+              <button type="submit" className="ao-button-primary w-full">
+                运行 Agent
               </button>
             </div>
           </form>
         </section>
 
-        <section className="mt-6 rounded-md border border-slate-200 bg-white p-5">
+        <section className="ao-panel ao-enter mt-6 p-5" style={{ "--i": 2 } as CSSProperties}>
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
-              <h2 className="text-lg font-semibold text-slate-950">
-                GitHub Publish Plan
-              </h2>
-              <p className="mt-1 text-sm text-slate-600">
-                This is the plan Agent OS will use if you enable GitHub publish
-                before starting the workflow. The PR is created automatically
-                only after the Agent completes and Eval passes.
+              <p className="ao-label">GitHub</p>
+              <h2 className="mt-2 text-xl font-bold text-white">发布计划</h2>
+              <p className="ao-copy mt-2 text-sm">
+                仅发布预览中列出的文件，不会无脑执行 git add --all。
               </p>
             </div>
-            <span
-              className={`rounded px-2 py-1 text-xs font-semibold ${
-                strictGate.passed && publishPreview.ready
-                  ? "bg-emerald-50 text-emerald-700"
-                  : "bg-amber-50 text-amber-700"
-              }`}
-            >
-              {strictGate.passed && publishPreview.ready
-                ? "READY TO PUBLISH"
-                : "NOT READY"}
-            </span>
+            <StatusPill ok={strictGate.passed && publishPreview.ready} okText="可发布" badText="未就绪" />
           </div>
 
-          <div className="mt-4 grid gap-4 md:grid-cols-4">
+          <div className="mt-5 grid gap-4 md:grid-cols-4">
             <ReviewItem
-              label="Repository"
+              label="仓库"
               value={
                 publishPreview.repository
                   ? `${publishPreview.repository.owner}/${publishPreview.repository.repo}`
-                  : "Not detected"
+                  : "未检测到"
               }
             />
-            <ReviewItem
-              label="Current Branch"
-              value={publishPreview.currentBranch ?? "Unknown"}
-            />
-            <ReviewItem
-              label="Eval Gate"
-              value={strictGate.passed ? "PASSED" : strictGate.summary}
-            />
-            <ReviewItem
-              label="Publishable Files"
-              value={String(publishPreview.changeCount)}
-            />
+            <ReviewItem label="当前分支" value={publishPreview.currentBranch ?? "未知"} />
+            <ReviewItem label="Eval" value={strictGate.passed ? "已通过" : strictGate.summary} />
+            <ReviewItem label="可发布文件" value={String(publishPreview.changeCount)} />
           </div>
 
           {publishPreview.blockers.length || !strictGate.passed ? (
-            <div className="mt-4 rounded-md border border-amber-200 bg-amber-50 p-4">
-              <h3 className="text-sm font-semibold text-amber-900">
-                Publish Blockers
-              </h3>
-              <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-amber-800">
+            <div className="mt-4 rounded-md border border-[#ffcc66]/30 bg-[#2a210b] p-4 text-sm text-[#ffe2a3]">
+              <h3 className="font-bold text-[#ffcc66]">发布阻塞项</h3>
+              <ul className="mt-2 list-disc space-y-1 pl-5">
                 {!strictGate.passed ? <li>{strictGate.summary}</li> : null}
                 {publishPreview.blockers.map((blocker) => (
                   <li key={blocker}>{blocker}</li>
@@ -233,107 +164,75 @@ export default async function AgentPage({ params }: AgentPageProps) {
           ) : null}
 
           <div className="mt-4 grid gap-4 lg:grid-cols-2">
-            <div className="rounded-md border border-slate-200 bg-slate-50 p-4">
-              <h3 className="text-sm font-semibold text-slate-950">
-                Files Included
-              </h3>
-              <pre className="mt-3 max-h-52 overflow-auto rounded-md bg-slate-950 p-3 text-xs leading-5 text-slate-100">
+            <div className="rounded-md border border-white/10 bg-black/25 p-4">
+              <h3 className="text-sm font-bold text-white">将发布的文件</h3>
+              <pre className="mt-3 max-h-52 overflow-auto rounded-md bg-black/60 p-3 text-xs leading-5 text-[#d9f6e8]">
                 {publishPreview.changes.length
                   ? publishPreview.changes.join("\n")
-                  : "No publishable changes detected."}
+                  : "未检测到可发布改动。"}
               </pre>
             </div>
 
-            <div className="rounded-md border border-slate-200 bg-slate-50 p-4">
-              <h3 className="text-sm font-semibold text-slate-950">
-                Agent-Generated PR
-              </h3>
+            <div className="rounded-md border border-white/10 bg-black/25 p-4">
+              <h3 className="text-sm font-bold text-white">Agent 生成的 PR</h3>
               <dl className="mt-3 space-y-3 text-sm">
-                <PublishPlanItem
-                  label="Branch"
-                  value={publishPreview.suggestedBranch}
-                />
-                <PublishPlanItem
-                  label="Title"
-                  value={publishPreview.suggestedPrTitle}
-                />
+                <PublishPlanItem label="分支" value={publishPreview.suggestedBranch} />
+                <PublishPlanItem label="标题" value={publishPreview.suggestedPrTitle} />
               </dl>
             </div>
           </div>
-
-          {publishPreview.excludedChangeCount ? (
-            <div className="mt-4 rounded-md border border-slate-200 bg-slate-50 p-4">
-              <h3 className="text-sm font-semibold text-slate-950">
-                Excluded from Publish
-              </h3>
-              <pre className="mt-3 max-h-40 overflow-auto rounded-md bg-slate-100 p-3 text-xs leading-5 text-slate-700">
-                {publishPreview.excludedChanges.join("\n")}
-              </pre>
-            </div>
-          ) : null}
-
-          <div className="mt-5 rounded-md border border-slate-200 bg-slate-50 p-4 text-sm text-slate-600">
-            Enable <span className="font-medium text-slate-900">Create draft PR after Eval passes</span>{" "}
-            and <span className="font-medium text-slate-900">Authorize GitHub publish</span>{" "}
-            in the workflow form above to let Agent OS publish this plan after
-            the Agent run succeeds.
-          </div>
         </section>
 
-        <section className="mt-6 space-y-4">
-          <h2 className="text-lg font-semibold text-slate-950">Run History</h2>
-          {runs.length ? (
-            runs.map((run) => (
-              <article
-                key={run.id}
-                className="rounded-md border border-slate-200 bg-white p-5"
-              >
-                <div className="flex flex-wrap items-start justify-between gap-4">
-                  <div>
-                    <h3 className="font-semibold text-slate-950">
-                      {run.provider} / {run.mode} -{" "}
-                      <span className={statusClass(run.status)}>
-                        {run.status}
-                      </span>
-                    </h3>
-                    <p className="mt-1 text-xs text-slate-500">
-                      {formatDate(run.createdAt)} - {formatRunDuration(run)}
-                      {run.task ? ` - ${run.task.title}` : ""}
-                    </p>
-                  </div>
-                  <code className="rounded bg-slate-100 px-2 py-1 text-xs text-slate-700">
-                    {formatRunCommand(run.status, run.command)}
-                  </code>
-                </div>
-
-                <div className="mt-4">
-                  <OutputPanel
-                    title="Codex Result"
-                    output={extractCodexResult(run.log) || run.error}
-                    tone="result"
-                  />
-                </div>
-
-                <div className="mt-4 grid gap-4 md:grid-cols-3">
-                  <OutputPanel title="Log" output={run.log || run.error} />
-                  <OutputPanel title="Diff Summary" output={run.diffSummary} />
-                  <OutputPanel title="Full Diff" output={run.diff} />
-                </div>
-              </article>
-            ))
-          ) : (
-            <div className="rounded-md border border-dashed border-slate-300 bg-white px-6 py-12 text-center">
-              <h2 className="text-lg font-medium text-slate-950">
-                No agent runs yet
-              </h2>
-              <p className="mx-auto mt-2 max-w-md text-sm text-slate-600">
-                Run the first task after Eval Gate is satisfied.
-              </p>
-            </div>
-          )}
-        </section>
+        <AgentRunHistory
+          projectId={project.id}
+          initialRuns={summarizeAgentRunsForClient(runs).map((run) => ({
+            ...run,
+            createdAt: run.createdAt.toISOString(),
+            startedAt: run.startedAt?.toISOString() ?? null,
+            completedAt: run.completedAt?.toISOString() ?? null,
+          }))}
+        />
       </main>
     </>
+  );
+}
+
+function Checkbox({
+  name,
+  label,
+  defaultChecked = false,
+}: {
+  name: string;
+  label: string;
+  defaultChecked?: boolean;
+}) {
+  return (
+    <label className="flex min-h-[54px] items-end gap-2 text-sm text-[#c6d6ce]">
+      <input
+        name={name}
+        type="checkbox"
+        defaultChecked={defaultChecked}
+        className="mb-2 h-4 w-4 rounded border-white/20 bg-black/40"
+      />
+      <span className="pb-1">{label}</span>
+    </label>
+  );
+}
+
+function CommandMetric({
+  label,
+  value,
+  tone,
+}: {
+  label: string;
+  value: string;
+  tone: "cyan" | "amber" | "red";
+}) {
+  return (
+    <div className={`ao-v2-command-metric is-${tone}`}>
+      <span>{label}</span>
+      <strong>{value}</strong>
+    </div>
   );
 }
 
@@ -347,106 +246,35 @@ function GateCard({
   summary: string;
 }) {
   return (
-    <div className="rounded-md border border-slate-200 bg-white p-5">
+    <div className="ao-panel p-5">
       <div className="flex items-center justify-between gap-4">
-        <h2 className="text-lg font-semibold text-slate-950">{title}</h2>
-        <span
-          className={`rounded px-2 py-1 text-xs font-semibold ${
-            passed ? "bg-emerald-50 text-emerald-700" : "bg-red-50 text-red-700"
-          }`}
-        >
-          {passed ? "PASS" : "BLOCK"}
-        </span>
+        <h2 className="text-lg font-bold text-white">{title}</h2>
+        <StatusPill ok={passed} okText="通过" badText="阻塞" />
       </div>
-      <p className="mt-2 text-sm text-slate-600">{summary}</p>
+      <p className="ao-copy mt-2 text-sm">{summary}</p>
     </div>
   );
 }
 
-function OutputPanel({
-  title,
-  output,
-  tone = "default",
-}: {
-  title: string;
-  output?: string | null;
-  tone?: "default" | "result";
-}) {
+function StatusPill({ ok, okText, badText }: { ok: boolean; okText: string; badText: string }) {
   return (
-    <div>
-      <h4 className="text-sm font-semibold text-slate-700">{title}</h4>
-      <pre
-        className={`mt-2 max-h-80 overflow-auto rounded-md p-4 text-xs leading-5 ${
-          tone === "result"
-            ? "bg-emerald-50 text-emerald-950"
-            : "bg-slate-950 text-slate-100"
-        }`}
-      >
-        {output || "No output."}
-      </pre>
-    </div>
+    <span
+      className={`rounded-md border px-2 py-1 text-xs font-bold ${
+        ok
+          ? "border-[#44f2aa]/40 bg-[#44f2aa]/10 text-[#8dffc8]"
+          : "border-[#ffcc66]/40 bg-[#ffcc66]/10 text-[#ffdc8a]"
+      }`}
+    >
+      {ok ? okText : badText}
+    </span>
   );
-}
-
-function extractCodexResult(log?: string | null) {
-  if (!log) {
-    return null;
-  }
-
-  const start = log.indexOf("## Last Message");
-
-  if (start === -1) {
-    return null;
-  }
-
-  const contentStart = start + "## Last Message".length;
-  const end = log.indexOf("## CLI Output", contentStart);
-  const result = log
-    .slice(contentStart, end === -1 ? undefined : end)
-    .trim();
-
-  return result || null;
-}
-
-function formatRunCommand(status: string, command?: string | null) {
-  if (command) {
-    return command;
-  }
-
-  if (status === "RUNNING") {
-    return "running...";
-  }
-
-  if (status === "BLOCKED") {
-    return "blocked";
-  }
-
-  return "pending";
-}
-
-function statusClass(status: string) {
-  if (status === "COMPLETED") {
-    return "text-emerald-700";
-  }
-
-  if (status === "FAILED") {
-    return "text-red-700";
-  }
-
-  if (status === "BLOCKED") {
-    return "text-amber-700";
-  }
-
-  return "text-slate-500";
 }
 
 function ReviewItem({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-md border border-slate-200 bg-slate-50 p-3">
-      <p className="text-xs font-semibold uppercase text-slate-500">{label}</p>
-      <p className="mt-1 break-all text-sm font-medium text-slate-800">
-        {value}
-      </p>
+    <div className="ao-metric">
+      <p className="ao-label">{label}</p>
+      <p className="mt-2 break-all text-sm font-bold text-white">{value}</p>
     </div>
   );
 }
@@ -454,19 +282,20 @@ function ReviewItem({ label, value }: { label: string; value: string }) {
 function PublishPlanItem({ label, value }: { label: string; value: string }) {
   return (
     <div>
-      <dt className="text-xs font-semibold uppercase text-slate-500">
-        {label}
-      </dt>
-      <dd className="mt-1 break-all font-medium text-slate-900">{value}</dd>
+      <dt className="ao-label">{label}</dt>
+      <dd className="mt-1 break-all font-bold text-white">{value}</dd>
     </div>
   );
 }
 
-function formatDate(date: Date) {
-  return new Intl.DateTimeFormat("en", {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(date);
+function formatTaskStatus(status: string) {
+  const labels: Record<string, string> = {
+    TODO: "待办",
+    IN_PROGRESS: "进行中",
+    BLOCKED: "阻塞",
+    DONE: "完成",
+    CANCELLED: "取消",
+  };
+
+  return labels[status] ?? status;
 }

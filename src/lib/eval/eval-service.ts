@@ -79,7 +79,9 @@ const MAX_WORKSPACE_SCAN_DEPTH = 3;
 const MAX_WORKSPACE_SCAN_CANDIDATES = 80;
 const DEFAULT_TYPES = Object.values(EVAL_TYPES);
 const EVAL_ADAPTERS: EvalAdapter[] = [
+  createDockerComposeAdapter(),
   createNodeAdapter(),
+  createStaticHtmlAdapter(),
   createDenoAdapter(),
   createPythonAdapter(),
   createGoAdapter(),
@@ -145,10 +147,10 @@ export async function getEvalGate(
     allowedStatuses,
     checks,
     summary: passed
-      ? "Eval gate passed."
-      : `Eval gate blocked: ${failedChecks
+      ? "Eval 准入门已通过。"
+      : `Eval 准入门阻塞：${failedChecks
           .map((check) => `${check.type}=${check.status}`)
-          .join(", ")}.`,
+          .join(", ")}。`,
   };
 }
 
@@ -293,7 +295,7 @@ export async function getEvalProfile(
   if (!workspace) {
     return {
       adapterId: null,
-      adapterLabel: "No valid repoPath",
+      adapterLabel: "没有有效的本地仓库路径",
       targetCount: 0,
       targetLabels: [],
       workspace: null,
@@ -482,9 +484,17 @@ function createNodeAdapter(): EvalAdapter {
         return runScriptCommand(packageManager, "lint");
       }
 
+      if (type === EVAL_TYPES.LINT && scripts.check) {
+        return runScriptCommand(packageManager, "check");
+      }
+
       if (type === EVAL_TYPES.TYPECHECK) {
         if (scripts.typecheck) {
           return runScriptCommand(packageManager, "typecheck");
+        }
+
+        if (scripts.check) {
+          return runScriptCommand(packageManager, "check");
         }
 
         if (await fileExists(workspace, "tsconfig.json")) {
@@ -503,6 +513,136 @@ function createNodeAdapter(): EvalAdapter {
       return null;
     },
   };
+}
+
+function createDockerComposeAdapter(): EvalAdapter {
+  return {
+    id: "docker-compose",
+    label: "Docker Compose",
+    detect: async (workspace) =>
+      (await fileExists(workspace, "compose.yml")) ||
+      (await fileExists(workspace, "docker-compose.yml")),
+    resolveCommand: async (type, workspace) => {
+      const composeFile = (await fileExists(workspace, "compose.yml"))
+        ? "compose.yml"
+        : "docker-compose.yml";
+
+      if (
+        type === EVAL_TYPES.LINT ||
+        type === EVAL_TYPES.TYPECHECK ||
+        type === EVAL_TYPES.BUILD ||
+        type === EVAL_TYPES.UNIT_TEST
+      ) {
+        return `docker compose -f ${composeFile} config -q`;
+      }
+
+      return null;
+    },
+  };
+}
+
+function createStaticHtmlAdapter(): EvalAdapter {
+  return {
+    id: "static-html",
+    label: "Static HTML",
+    detect: async (workspace) =>
+      (await fileExists(workspace, "index.html")) &&
+      (await fileExists(workspace, "styles.css")) &&
+      (await fileExists(workspace, "app.js")) &&
+      !(await fileExists(workspace, "package.json")),
+    resolveCommand: async (type) => {
+      if (type === EVAL_TYPES.LINT || type === EVAL_TYPES.TYPECHECK) {
+        return "node --check app.js";
+      }
+
+      if (type === EVAL_TYPES.UNIT_TEST) {
+        return createStaticHtmlValidationCommand("interaction");
+      }
+
+      if (type === EVAL_TYPES.BUILD) {
+        return createStaticHtmlValidationCommand("build");
+      }
+
+      return null;
+    },
+  };
+}
+
+function createStaticHtmlValidationCommand(kind: "build" | "interaction") {
+  const script = `
+const fs = require("fs");
+const requiredFiles = ["index.html", "styles.css", "app.js"];
+for (const file of requiredFiles) fs.accessSync(file);
+const html = fs.readFileSync("index.html", "utf8");
+const css = fs.readFileSync("styles.css", "utf8");
+const js = fs.readFileSync("app.js", "utf8");
+const failures = [];
+function assertContract(condition, message) {
+  if (!condition) failures.push(message);
+}
+function count(pattern, value) {
+  return (value.match(pattern) || []).length;
+}
+function hasMojibake(value) {
+  return /(?:\uFFFD|æ|ç|é|å|鐩|绋|鍙|龟)/.test(value);
+}
+assertContract(/<!doctype html>/i.test(html), "index.html must declare a doctype.");
+assertContract(/<html[^>]+lang=/i.test(html), "index.html must set an html lang attribute.");
+assertContract(/<meta[^>]+viewport/i.test(html), "index.html must include a viewport meta tag.");
+assertContract(/<main[\\s>]/i.test(html), "index.html must include a main landmark.");
+assertContract(/<h1[\\s>]/i.test(html), "index.html must include a primary h1.");
+assertContract(/<script[^>]+app\\.js/i.test(html), "index.html must load app.js.");
+assertContract(/<link[^>]+styles\\.css/i.test(html), "index.html must load styles.css.");
+assertContract(!hasMojibake(html + css + js), "static files contain likely mojibake / encoding corruption.");
+assertContract(css.includes("@media"), "styles.css must include responsive media rules.");
+assertContract(/:focus-visible|:focus/.test(css), "styles.css must include keyboard focus styling.");
+assertContract(/addEventListener|onclick|onchange|oninput/.test(js), "app.js must wire at least one interaction event.");
+assertContract(/querySelector|getElementById/.test(js), "app.js must bind to rendered DOM nodes.");
+assertContract(/empty/i.test(html + js) || /没有匹配|暂无|无结果/.test(html + js), "static site must include an empty-state path.");
+if (${JSON.stringify(kind)} === "interaction") {
+  const dataIds = [...js.matchAll(/\\bid\\s*:\\s*["']([^"']+)["']/g)].map((match) => match[1]);
+  const isApiDriven = /fetch\\s*\\(|XMLHttpRequest|axios\\s*\\.|\\bAPI\\b|\\/api\\b/.test(js + html);
+  if (isApiDriven) {
+    assertContract(/fetch\\s*\\(|XMLHttpRequest|axios\\s*\\./.test(js), "API-driven static frontend must call backend endpoints from app.js.");
+    assertContract(/catch\\s*\\(|try\\s*{|\\.ok\\b|status\\b/i.test(js), "API-driven static frontend must handle backend errors or response status.");
+    assertContract(/loading|pending|running|progress|status/i.test(html + js), "API-driven static frontend must expose loading or runtime status.");
+  } else {
+    assertContract(dataIds.length >= 6, "app.js should include at least 6 structured seed entries for a useful MVP.");
+    assertContract(new Set(dataIds).size === dataIds.length, "structured seed entry ids must be unique.");
+  }
+  assertContract(/filter|search|筛选|搜索/i.test(html + js), "static site must expose search or filtering.");
+  assertContract(/detail|详情|selected|active/i.test(html + js), "static site must expose a detail or selected-item path.");
+  assertContract(/aria-pressed|aria-selected|aria-live|aria-label/.test(html + js), "interactive controls need accessible state or labels.");
+  if (/\\b(?:title|name|merchant|patient)\\s*:/.test(js) && /search|query/i.test(js)) {
+    const searchExpressions = [...js.matchAll(/matchesSearch\\s*=[\\s\\S]*?;/gi)]
+      .map((match) => match[0])
+      .join("\\n");
+    const searchLogic = searchExpressions || [...js.matchAll(/(?:searchText|haystack|query)[\\s\\S]{0,700}/gi)]
+      .map((match) => match[0])
+      .join("\\n");
+    assertContract(
+      /Object\\.(?:values|entries)\\s*\\(/.test(searchLogic) ||
+        /\\.(?:title|name|merchant|patient)\\b/.test(searchLogic),
+      "search logic should include the visible primary title/name/merchant fields or a whole-record searchable haystack.",
+    );
+  }
+}
+if (failures.length) {
+  console.error(failures.map((failure) => "- " + failure).join("\\n"));
+  process.exit(1);
+}
+console.log(${JSON.stringify(kind === "build" ? "Static site build contract passed." : "Static site interaction contract passed.")});
+`;
+
+  const encodedScript = Buffer.from(script, "utf8").toString("base64");
+
+  return [
+    "node",
+    "-e",
+    JSON.stringify(
+      `eval(Buffer.from(${JSON.stringify(encodedScript)}, "base64").toString("utf8"))`,
+    ),
+  ].join(" ");
 }
 
 function createDenoAdapter(): EvalAdapter {
@@ -597,6 +737,10 @@ function createGoAdapter(): EvalAdapter {
           (await fileExists(workspace, ".golangci.yaml")))
       ) {
         return "golangci-lint run";
+      }
+
+      if (type === EVAL_TYPES.LINT) {
+        return "go test ./...";
       }
 
       if (type === EVAL_TYPES.TYPECHECK || type === EVAL_TYPES.UNIT_TEST) {

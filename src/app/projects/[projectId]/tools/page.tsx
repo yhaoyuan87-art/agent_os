@@ -5,7 +5,9 @@ import {
   runToolAction,
 } from "@/app/projects/[projectId]/tools/actions";
 import { AppHeader } from "@/components/layout/app-header";
-import { getProject } from "@/lib/projects/project-service";
+import { ProjectModuleNav } from "@/components/projects/project-module-nav";
+import { ToolRunHistory } from "@/components/tools/tool-run-history";
+import { getProject } from "@/lib/projects/project-query-service";
 import {
   getGitHubPublishPreview,
   getToolHealth,
@@ -37,46 +39,53 @@ export default async function ToolsPage({ params }: ToolsPageProps) {
   return (
     <>
       <AppHeader />
-      <main className="mx-auto w-full max-w-6xl flex-1 px-6 py-8">
-        <div className="mb-6 flex items-start justify-between gap-4">
+      <main className="ao-page ao-module-page flex-1">
+        <div className="ao-page-header ao-enter">
           <div>
-            <Link
-              href={`/projects/${project.id}`}
-              className="text-sm text-slate-600 hover:text-slate-950"
-            >
-              Back to project
+            <Link href={`/projects/${project.id}`} className="ao-back-link">
+              返回项目
             </Link>
-            <h1 className="mt-4 text-3xl font-semibold text-slate-950">
-              Tools
-            </h1>
-            <p className="mt-2 max-w-3xl text-sm text-slate-600">
-              Manage the single Agent&apos;s tool adapters. V1 includes
-              filesystem, terminal, and GitHub publishing; Browser is reserved
-              for V1.5.
+            <p className="ao-label mt-5">插件与发布</p>
+            <h1 className="ao-title mt-3 text-4xl">工具控制台</h1>
+            <p className="ao-copy mt-3 max-w-3xl text-sm">
+              检查文件系统、终端、GitHub 发布能力，并在发布前确认准确的变更范围。
             </p>
           </div>
-          <div className="rounded-md border border-slate-200 bg-white px-4 py-3 text-right text-xs text-slate-500">
-            <p className="font-medium text-slate-700">Tool Layer</p>
-            <p className="mt-1">Plugin adapter registry</p>
-            <p className="mt-2 font-medium text-slate-700">Project</p>
-            <p className="mt-1 max-w-sm break-all">
-              {project.repoPath ?? "No repoPath configured"}
-            </p>
+          <div className="ao-panel max-w-md px-4 py-3 text-right text-xs text-[#99aaa1]">
+            <p className="font-bold text-white">项目路径</p>
+            <p className="mt-1 break-all">{project.repoPath ?? "未配置本地仓库路径"}</p>
           </div>
         </div>
 
-        <section className="rounded-md border border-slate-200 bg-white p-5">
-          <h2 className="text-lg font-semibold text-slate-950">
-            Run Tool Check
-          </h2>
-          <form action={runAction} className="mt-4 grid gap-4 md:grid-cols-3">
+        <ProjectModuleNav projectId={project.id} active="tools" />
+
+        <section className="ao-v2-tool-deck ao-enter">
+          <div className="ao-v2-tool-deck-copy">
+            <span>RELEASE CONTROL</span>
+            <h2>
+              <span>先看变更范围，</span>
+              <span>再发布 PR。</span>
+            </h2>
+            <p>
+              工具页不是表单仓库。这里把插件健康、GitHub token、待发布文件和发布步骤压成一张可审查的控制屏。
+            </p>
+          </div>
+          <div className="ao-v2-tool-deck-metrics">
+            <ToolDeckMetric label="适配器" value={String(adapters.length)} />
+            <ToolDeckMetric label="检查记录" value={String(runs.length)} tone="amber" />
+            <ToolDeckMetric label="待发布" value={String(publishPreview.changeCount)} />
+            <ToolDeckMetric label="状态" value={publishPreview.ready ? "就绪" : "处理"} tone={publishPreview.ready ? "cyan" : "red"} />
+          </div>
+        </section>
+
+        <section className="ao-panel ao-enter ao-v2-tool-console p-5">
+          <p className="ao-label">健康检查</p>
+          <h2 className="mt-2 text-xl font-bold text-white">运行工具检查</h2>
+          <form action={runAction} className="mt-5 grid gap-4 md:grid-cols-3">
             <label className="block">
-              <span className="text-sm font-medium text-slate-700">Tool</span>
-              <select
-                name="toolId"
-                className="mt-2 w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-950 outline-none focus:border-slate-900"
-              >
-                <option value="all">All tools</option>
+              <span className="ao-label">工具</span>
+              <select name="toolId" className="ao-input mt-2">
+                <option value="all">全部工具</option>
                 {adapters.map((adapter) => (
                   <option key={adapter.id} value={adapter.id}>
                     {adapter.label}
@@ -85,67 +94,43 @@ export default async function ToolsPage({ params }: ToolsPageProps) {
               </select>
             </label>
             <div className="flex items-end md:col-span-2">
-              <button
-                type="submit"
-                className="w-full rounded-md bg-slate-950 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
-              >
-                Run Tool Check
+              <button type="submit" className="ao-button-primary w-full">
+                运行检查
               </button>
             </div>
           </form>
         </section>
 
-        <section className="mt-6 rounded-md border border-slate-200 bg-white p-5">
+        <section className="ao-panel ao-enter ao-v2-release-theater mt-6 p-5">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
-              <h2 className="text-lg font-semibold text-slate-950">
-                GitHub Publish Review
-              </h2>
-              <p className="mt-1 text-sm text-slate-600">
-                Review the repository, local changes, and pull request plan
-                before creating a branch, commit, push, and PR.
+              <p className="ao-label">GitHub</p>
+              <h2 className="mt-2 text-xl font-bold text-white">发布检查</h2>
+              <p className="ao-copy mt-2 text-sm">
+                创建分支、提交、推送和 PR 前，先检查仓库、token、本地改动和发布计划。
               </p>
             </div>
-            <span
-              className={`rounded px-2 py-1 text-xs font-semibold ${
-                publishPreview.ready
-                  ? "bg-emerald-50 text-emerald-700"
-                  : "bg-amber-50 text-amber-700"
-              }`}
-            >
-              {publishPreview.ready ? "READY" : "NEEDS ATTENTION"}
-            </span>
+            <StatusPill ok={publishPreview.ready} okText="可发布" badText="需要处理" />
           </div>
 
-          <div className="mt-5 grid gap-4 md:grid-cols-4">
+          <div className="ao-v2-release-readiness mt-5 grid gap-4 md:grid-cols-4">
             <ReviewItem
-              label="Repository"
+              label="仓库"
               value={
                 publishPreview.repository
                   ? `${publishPreview.repository.owner}/${publishPreview.repository.repo}`
-                  : "Not detected"
+                  : "未检测到"
               }
             />
-            <ReviewItem
-              label="Workspace"
-              value={publishPreview.workspace ?? "No valid repoPath"}
-            />
-            <ReviewItem
-              label="Current Branch"
-              value={publishPreview.currentBranch ?? "Unknown"}
-            />
-            <ReviewItem
-              label="Token"
-              value={publishPreview.tokenConfigured ? "Configured" : "Missing"}
-            />
+            <ReviewItem label="工作区" value={publishPreview.workspace ?? "没有有效路径"} />
+            <ReviewItem label="当前分支" value={publishPreview.currentBranch ?? "未知"} />
+            <ReviewItem label="Token" value={publishPreview.tokenConfigured ? "已配置" : "缺失"} />
           </div>
 
           {publishPreview.blockers.length ? (
-            <div className="mt-4 rounded-md border border-amber-200 bg-amber-50 p-4">
-              <h3 className="text-sm font-semibold text-amber-900">
-                Review Blockers
-              </h3>
-              <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-amber-800">
+            <div className="mt-4 rounded-md border border-[#ffcc66]/30 bg-[#2a210b] p-4 text-sm text-[#ffe2a3]">
+              <h3 className="font-bold text-[#ffcc66]">阻塞项</h3>
+              <ul className="mt-2 list-disc space-y-1 pl-5">
                 {publishPreview.blockers.map((blocker) => (
                   <li key={blocker}>{blocker}</li>
                 ))}
@@ -153,27 +138,22 @@ export default async function ToolsPage({ params }: ToolsPageProps) {
             </div>
           ) : null}
 
-          <div className="mt-4 grid gap-4 lg:grid-cols-[1fr_360px]">
-            <div className="rounded-md border border-slate-200 bg-slate-50 p-4">
-              <h3 className="text-sm font-semibold text-slate-950">
-                Files Included
-              </h3>
-              <p className="mt-1 text-xs text-slate-500">
-                {publishPreview.changeCount} publishable changed item
-                {publishPreview.changeCount === 1 ? "" : "s"} from git status.
+          <div className="ao-v2-release-matrix mt-4 grid gap-4 lg:grid-cols-[1fr_360px]">
+            <div className="rounded-md border border-white/10 bg-black/25 p-4">
+              <h3 className="text-sm font-bold text-white">将发布的文件</h3>
+              <p className="mt-1 text-xs text-[#99aaa1]">
+                git status 中共有 {publishPreview.changeCount} 个可发布改动。
               </p>
-              <pre className="mt-3 max-h-56 overflow-auto rounded-md bg-slate-950 p-3 text-xs leading-5 text-slate-100">
+              <pre className="mt-3 max-h-56 overflow-auto rounded-md bg-black/60 p-3 text-xs leading-5 text-[#d9f6e8]">
                 {publishPreview.changes.length
                   ? publishPreview.changes.join("\n")
-                  : "No local changes detected."}
+                  : "未检测到本地改动。"}
               </pre>
             </div>
 
-            <div className="rounded-md border border-slate-200 bg-slate-50 p-4">
-              <h3 className="text-sm font-semibold text-slate-950">
-                Publish Steps
-              </h3>
-              <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm text-slate-600">
+            <div className="rounded-md border border-white/10 bg-black/25 p-4">
+              <h3 className="text-sm font-bold text-white">发布步骤</h3>
+              <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm text-[#c6d6ce]">
                 {publishPreview.steps.map((step) => (
                   <li key={step}>{step}</li>
                 ))}
@@ -182,288 +162,215 @@ export default async function ToolsPage({ params }: ToolsPageProps) {
           </div>
 
           {publishPreview.excludedChangeCount ? (
-            <div className="mt-4 rounded-md border border-slate-200 bg-slate-50 p-4">
-              <h3 className="text-sm font-semibold text-slate-950">
-                Excluded from Publish
-              </h3>
-              <p className="mt-1 text-xs text-slate-500">
-                {publishPreview.excludedChangeCount} local/private changed item
-                {publishPreview.excludedChangeCount === 1 ? "" : "s"} will not
-                be staged.
+            <div className="mt-4 rounded-md border border-white/10 bg-black/25 p-4">
+              <h3 className="text-sm font-bold text-white">不会发布的本地改动</h3>
+              <p className="mt-1 text-xs text-[#99aaa1]">
+                {publishPreview.excludedChangeCount} 个私有或无关改动不会被 stage。
               </p>
-              <pre className="mt-3 max-h-48 overflow-auto rounded-md bg-slate-100 p-3 text-xs leading-5 text-slate-700">
+              <pre className="mt-3 max-h-48 overflow-auto rounded-md bg-black/60 p-3 text-xs leading-5 text-[#d9f6e8]">
                 {publishPreview.excludedChanges.join("\n")}
               </pre>
             </div>
           ) : null}
 
           <form action={publishAction} className="mt-5 space-y-4">
-            <div className="rounded-md border border-slate-200 bg-white p-4">
-              <h3 className="text-sm font-semibold text-slate-950">
-                Agent-Generated Publish Plan
-              </h3>
+            <div className="rounded-md border border-white/10 bg-black/25 p-4">
+              <h3 className="text-sm font-bold text-white">Agent 生成的发布计划</h3>
               <dl className="mt-3 grid gap-3 text-sm md:grid-cols-2">
-                <PublishPlanItem
-                  label="Branch"
-                  value={publishPreview.suggestedBranch}
-                />
-                <PublishPlanItem
-                  label="Base"
-                  value={publishPreview.baseBranch}
-                />
-                <PublishPlanItem
-                  label="Commit"
-                  value={publishPreview.suggestedCommitMessage}
-                />
-                <PublishPlanItem
-                  label="Pull Request"
-                  value={publishPreview.suggestedPrTitle}
-                />
+                <PublishPlanItem label="分支" value={publishPreview.suggestedBranch} />
+                <PublishPlanItem label="目标分支" value={publishPreview.baseBranch} />
+                <PublishPlanItem label="提交信息" value={publishPreview.suggestedCommitMessage} />
+                <PublishPlanItem label="Pull Request" value={publishPreview.suggestedPrTitle} />
               </dl>
               <div className="mt-4">
-                <p className="text-xs font-semibold uppercase text-slate-500">
-                  Pull Request Body
-                </p>
-                <pre className="mt-2 whitespace-pre-wrap rounded-md bg-slate-50 p-3 text-sm leading-6 text-slate-700">
+                <p className="ao-label">Pull Request 内容</p>
+                <pre className="mt-2 whitespace-pre-wrap rounded-md bg-black/50 p-3 text-sm leading-6 text-[#c6d6ce]">
                   {publishPreview.suggestedPrBody}
                 </pre>
               </div>
             </div>
 
-            <input name="branchName" type="hidden" value={publishPreview.suggestedBranch} />
-            <input name="baseBranch" type="hidden" value={publishPreview.baseBranch} />
-            <input
-              name="commitMessage"
-              type="hidden"
-              value={publishPreview.suggestedCommitMessage}
-            />
-            <input name="prTitle" type="hidden" value={publishPreview.suggestedPrTitle} />
-            <input name="prBody" type="hidden" value={publishPreview.suggestedPrBody} />
-
-            <details className="rounded-md border border-slate-200 bg-slate-50 p-4">
-              <summary className="cursor-pointer text-sm font-semibold text-slate-800">
-                Edit publish details
+            <details className="rounded-md border border-white/10 bg-black/25 p-4">
+              <summary className="cursor-pointer text-sm font-bold text-white">
+                编辑发布详情
               </summary>
               <div className="mt-4 grid gap-4 md:grid-cols-2">
-                <label className="block">
-                  <span className="text-sm font-medium text-slate-700">
-                    Branch
-                  </span>
-                  <input
-                    name="branchName"
-                    defaultValue={publishPreview.suggestedBranch}
-                    className="mt-2 w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-950 outline-none focus:border-slate-900"
-                  />
-                </label>
-
-                <label className="block">
-                  <span className="text-sm font-medium text-slate-700">
-                    Base Branch
-                  </span>
-                  <input
-                    name="baseBranch"
-                    defaultValue={publishPreview.baseBranch}
-                    className="mt-2 w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-950 outline-none focus:border-slate-900"
-                  />
-                </label>
-
+                <Field name="branchName" label="分支" defaultValue={publishPreview.suggestedBranch} />
+                <Field name="baseBranch" label="目标分支" defaultValue={publishPreview.baseBranch} />
+                <Field
+                  name="commitMessage"
+                  label="提交信息"
+                  defaultValue={publishPreview.suggestedCommitMessage}
+                  span
+                />
+                <Field
+                  name="prTitle"
+                  label="Pull Request 标题"
+                  defaultValue={publishPreview.suggestedPrTitle}
+                  span
+                />
                 <label className="block md:col-span-2">
-                  <span className="text-sm font-medium text-slate-700">
-                    Commit Message
-                  </span>
-                  <input
-                    name="commitMessage"
-                    defaultValue={publishPreview.suggestedCommitMessage}
-                    className="mt-2 w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-950 outline-none focus:border-slate-900"
-                  />
-                </label>
-
-                <label className="block md:col-span-2">
-                  <span className="text-sm font-medium text-slate-700">
-                    Pull Request Title
-                  </span>
-                  <input
-                    name="prTitle"
-                    defaultValue={publishPreview.suggestedPrTitle}
-                    className="mt-2 w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-950 outline-none focus:border-slate-900"
-                  />
-                </label>
-
-                <label className="block md:col-span-2">
-                  <span className="text-sm font-medium text-slate-700">
-                    Pull Request Body
-                  </span>
+                  <span className="ao-label">Pull Request 内容</span>
                   <textarea
                     name="prBody"
                     defaultValue={publishPreview.suggestedPrBody}
                     rows={7}
-                    className="mt-2 w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-950 outline-none focus:border-slate-900"
+                    className="ao-input mt-2"
                   />
                 </label>
               </div>
             </details>
 
             <div className="flex flex-wrap items-center justify-between gap-4">
-              <label className="flex items-center gap-2 text-sm text-slate-700">
-                <input
-                  name="draft"
-                  type="checkbox"
-                  className="h-4 w-4 rounded border-slate-300"
-                />
-                <span>Create draft PR</span>
+              <label className="flex items-center gap-2 text-sm text-[#c6d6ce]">
+                <input name="draft" type="checkbox" className="h-4 w-4 rounded border-white/20 bg-black/40" />
+                <span>创建 draft PR</span>
               </label>
 
-              <label className="flex items-center gap-2 text-sm text-slate-700">
+              <label className="flex items-center gap-2 text-sm text-[#c6d6ce]">
                 <input
                   required
                   name="confirm"
                   type="checkbox"
-                  className="h-4 w-4 rounded border-slate-300"
+                  className="h-4 w-4 rounded border-white/20 bg-black/40"
                 />
-                <span>I reviewed this plan and approve publishing</span>
+                <span>已检查计划并授权发布</span>
               </label>
 
               <button
                 type="submit"
                 disabled={!publishPreview.ready}
-                className="rounded-md bg-slate-950 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
+                className="ao-button-primary disabled:cursor-not-allowed disabled:opacity-40"
               >
-                Publish Agent PR
+                发布 Agent PR
               </button>
             </div>
           </form>
         </section>
 
-        <section className="mt-6 grid gap-4 md:grid-cols-3">
+        <section className="ao-v2-adapter-grid mt-6 grid gap-4 md:grid-cols-3">
           {health.map((adapter) => (
-            <article
-              key={adapter.id}
-              className="rounded-md border border-slate-200 bg-white p-5"
-            >
+            <article key={adapter.id} className="ao-card-link p-5">
               <div className="flex items-start justify-between gap-4">
                 <div>
-                  <h2 className="text-lg font-semibold text-slate-950">
-                    {adapter.label}
-                  </h2>
-                  <p className="mt-1 text-sm text-slate-600">
-                    {adapter.description}
-                  </p>
+                  <h2 className="text-lg font-bold text-white">{adapter.label}</h2>
+                  <p className="ao-copy mt-1 text-sm">{adapter.description}</p>
                 </div>
-                <span
-                  className={`rounded px-2 py-1 text-xs font-semibold ${statusClass(
-                    adapter.latestRun?.status,
-                  )}`}
-                >
-                  {adapter.latestRun?.status ?? "NOT_RUN"}
+                <span className={`rounded-md border px-2 py-1 text-xs font-bold ${statusClass(adapter.latestRun?.status)}`}>
+                  {formatToolStatus(adapter.latestRun?.status ?? "NOT_RUN")}
                 </span>
               </div>
               <div className="mt-4 flex flex-wrap gap-2">
                 {adapter.capabilities.map((capability) => (
-                  <span
-                    key={capability}
-                    className="rounded bg-slate-100 px-2 py-1 text-xs text-slate-600"
-                  >
+                  <span key={capability} className="ao-chip">
                     {capability}
                   </span>
                 ))}
               </div>
-              <p className="mt-4 text-xs text-slate-500">
-                Last check:{" "}
+              <p className="mt-4 text-xs text-[#99aaa1]">
+                最近检查：
                 {adapter.latestRun
-                  ? `${formatDate(adapter.latestRun.createdAt)} - ${formatDuration(
-                      adapter.latestRun.durationMs,
-                    )}`
-                  : "not run yet"}
+                  ? `${formatDate(adapter.latestRun.createdAt)} · ${formatDuration(adapter.latestRun.durationMs)}`
+                  : "尚未运行"}
               </p>
             </article>
           ))}
         </section>
 
-        <section className="mt-6 space-y-4">
-          <h2 className="text-lg font-semibold text-slate-950">History</h2>
-          {runs.length ? (
-            runs.map((run) => (
-              <article
-                key={run.id}
-                className="rounded-md border border-slate-200 bg-white p-5"
-              >
-                <div className="flex flex-wrap items-start justify-between gap-4">
-                  <div>
-                    <h3 className="font-semibold text-slate-950">
-                      {run.toolId} -{" "}
-                      <span className={statusTextClass(run.status)}>
-                        {run.status}
-                      </span>
-                    </h3>
-                    <p className="mt-1 text-xs text-slate-500">
-                      {formatDate(run.createdAt)} -{" "}
-                      {formatDuration(run.durationMs)}
-                    </p>
-                  </div>
-                  <code className="rounded bg-slate-100 px-2 py-1 text-xs text-slate-700">
-                    {run.command ?? "no command"}
-                  </code>
-                </div>
-                <pre className="mt-4 max-h-80 overflow-auto rounded-md bg-slate-950 p-4 text-xs leading-5 text-slate-100">
-                  {run.output ?? "No output."}
-                </pre>
-              </article>
-            ))
-          ) : (
-            <div className="rounded-md border border-dashed border-slate-300 bg-white px-6 py-12 text-center">
-              <h2 className="text-lg font-medium text-slate-950">
-                No tool checks yet
-              </h2>
-              <p className="mx-auto mt-2 max-w-md text-sm text-slate-600">
-                Run the first tool check to verify project integrations.
-              </p>
-            </div>
-          )}
-        </section>
+        <ToolRunHistory
+          projectId={project.id}
+          initialRuns={runs.map((run) => ({
+            ...run,
+            createdAt: run.createdAt.toISOString(),
+          }))}
+        />
       </main>
     </>
   );
 }
 
-function statusClass(status?: string) {
-  if (status === "PASSED") {
-    return "bg-emerald-50 text-emerald-700";
-  }
-
-  if (status === "PARTIAL") {
-    return "bg-amber-50 text-amber-700";
-  }
-
-  if (status === "FAILED") {
-    return "bg-red-50 text-red-700";
-  }
-
-  return "bg-slate-100 text-slate-500";
+function ToolDeckMetric({
+  label,
+  value,
+  tone = "cyan",
+}: {
+  label: string;
+  value: string;
+  tone?: "cyan" | "amber" | "red";
+}) {
+  return (
+    <div className={`ao-v2-tool-deck-metric is-${tone}`}>
+      <span>{label}</span>
+      <strong>{value}</strong>
+    </div>
+  );
 }
 
-function statusTextClass(status: string) {
+function Field({
+  name,
+  label,
+  defaultValue,
+  span = false,
+}: {
+  name: string;
+  label: string;
+  defaultValue: string;
+  span?: boolean;
+}) {
+  return (
+    <label className={`block ${span ? "md:col-span-2" : ""}`}>
+      <span className="ao-label">{label}</span>
+      <input name={name} defaultValue={defaultValue} className="ao-input mt-2" />
+    </label>
+  );
+}
+
+function StatusPill({ ok, okText, badText }: { ok: boolean; okText: string; badText: string }) {
+  return (
+    <span
+      className={`rounded-md border px-2 py-1 text-xs font-bold ${
+        ok
+          ? "border-[#44f2aa]/40 bg-[#44f2aa]/10 text-[#8dffc8]"
+          : "border-[#ffcc66]/40 bg-[#ffcc66]/10 text-[#ffdc8a]"
+      }`}
+    >
+      {ok ? okText : badText}
+    </span>
+  );
+}
+
+function statusClass(status?: string) {
   if (status === "PASSED") {
-    return "text-emerald-700";
+    return "border-[#44f2aa]/40 bg-[#44f2aa]/10 text-[#8dffc8]";
   }
 
   if (status === "PARTIAL") {
-    return "text-amber-700";
+    return "border-[#ffcc66]/40 bg-[#ffcc66]/10 text-[#ffdc8a]";
   }
 
   if (status === "FAILED") {
-    return "text-red-700";
+    return "border-[#ff6b7d]/40 bg-[#ff6b7d]/10 text-[#ff9aaa]";
   }
 
-  return "text-slate-500";
+  return "border-white/10 bg-white/[0.035] text-[#99aaa1]";
+}
+
+function formatToolStatus(status: string) {
+  const labels: Record<string, string> = {
+    PASSED: "通过",
+    FAILED: "失败",
+    PARTIAL: "部分通过",
+    NOT_RUN: "未运行",
+  };
+
+  return labels[status] ?? status;
 }
 
 function ReviewItem({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-md border border-slate-200 bg-slate-50 p-3">
-      <p className="text-xs font-semibold uppercase text-slate-500">{label}</p>
-      <p className="mt-1 break-all text-sm font-medium text-slate-800">
-        {value}
-      </p>
+    <div className="ao-metric">
+      <p className="ao-label">{label}</p>
+      <p className="mt-2 break-all text-sm font-bold text-white">{value}</p>
     </div>
   );
 }
@@ -471,17 +378,15 @@ function ReviewItem({ label, value }: { label: string; value: string }) {
 function PublishPlanItem({ label, value }: { label: string; value: string }) {
   return (
     <div>
-      <dt className="text-xs font-semibold uppercase text-slate-500">
-        {label}
-      </dt>
-      <dd className="mt-1 break-all font-medium text-slate-900">{value}</dd>
+      <dt className="ao-label">{label}</dt>
+      <dd className="mt-1 break-all font-bold text-white">{value}</dd>
     </div>
   );
 }
 
 function formatDuration(durationMs?: number | null) {
   if (durationMs == null) {
-    return "No duration";
+    return "无耗时";
   }
 
   if (durationMs < 1000) {
@@ -492,7 +397,7 @@ function formatDuration(durationMs?: number | null) {
 }
 
 function formatDate(date: Date) {
-  return new Intl.DateTimeFormat("en", {
+  return new Intl.DateTimeFormat("zh-CN", {
     month: "short",
     day: "numeric",
     hour: "2-digit",

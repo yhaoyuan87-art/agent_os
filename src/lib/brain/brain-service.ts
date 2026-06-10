@@ -284,7 +284,12 @@ async function getProjectWorkspaceRoot(project: Project) {
     }
   }
 
-  return path.join(process.cwd(), ".agent-os", "projects", project.id);
+  return path.join(
+    /* turbopackIgnore: true */ process.cwd(),
+    ".agent-os",
+    "projects",
+    project.id,
+  );
 }
 
 function resolveBrainPath(brainRoot: string, relativePath: string) {

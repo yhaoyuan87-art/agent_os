@@ -1,45 +1,34 @@
 # Roadmap
 
-## Now
+## Current Stabilization
 
-- Stabilize the local single-agent execution console.
-- Keep Brain, Task, Eval, Tools, Agent, and GitHub Publish flows coherent from the project detail page.
-- Improve the project dashboard so the first screen answers:
-  - What is the current task?
-  - Is the eval gate open?
-  - Are tools healthy?
-  - What happened in the last agent run?
-  - Is there anything ready to publish?
-- Harden GitHub Publish with clearer error handling and better PR output extraction.
-- Add tests around task document sync, brain path safety, eval gate behavior, and GitHub publish input validation.
-- Replace default create-next-app README sections with Agent OS-specific setup and usage docs.
+- Prove the full PRD requirement set against current code, tests, browser/runtime behavior, and GitHub behavior.
+- Keep Brain documents in valid Chinese so future agents do not inherit corrupted product memory.
+- Keep Startup batch execution gated by Eval and pre-publish review before draft PR creation.
+- Keep GitHub Publish preview-driven and free of `git add --all`.
+- Keep AgentOS pages localized, monitorable, and usable on desktop and mobile.
 
-## Next
+## Next Engineering Hardening
 
-- Add a proper project overview dashboard instead of a plain module launcher.
-- Add run detail pages for Eval, ToolRun, and AgentRun.
-- Add safer GitHub publish preview:
-  - current branch
-  - files that will be committed
-  - target repository
-  - target base branch
-  - PR title and draft status
-- Add support for reusing an existing PR for the same branch.
-- Add task-to-agent automation:
-  - suggest next task
-  - mark task done after successful write run and passing eval
-  - link agent run, eval run, and PR in one timeline
-- Add structured error categories for blocked runs, failed commands, missing credentials, and unsupported workspaces.
-- Add Browser tool adapter after the core filesystem, terminal, GitHub, eval, and agent loop is reliable.
+- Add first-class browser automation support for visual regression and screenshot evidence. Current HTTP and build checks are strong, but visual review should become a repeatable local test instead of a manual/plugin-dependent step.
+- Add persistent batch records instead of inferring batches from task source/description, so batch status can be shown independently of task status.
+- Add richer run detail pages for EvalResult, ToolRun, AgentRun, and batch execution timeline.
+- Add a formal project import flow for existing repositories with explicit confirmation of detected runtime, Brain strategy, and GitHub remote.
+- Add explicit token accounting when Codex CLI exposes usage, while retaining the current estimate fallback.
+- Add CI-style report export that bundles tests, evals, review, GitHub publish preview, and screenshots into one audit artifact.
 
-## Later
+## Product Expansion After AgentOS Stabilizes
 
-- Add authentication if Agent OS moves beyond local-only usage.
-- Support team workflows and shared project state.
-- Add remote execution workers for long-running agent tasks.
-- Add richer provider abstraction beyond Codex CLI.
-- Add CI integration that imports GitHub Actions or other CI statuses into the eval gate.
-- Add issue tracker integrations for GitHub Issues, Linear, or Jira.
-- Add policy controls for which paths an agent may modify.
-- Add audit exports for agent runs, diffs, evals, and PRs.
-- Add packaged desktop distribution once the local workflow is stable.
+- Run the 10 stress-suite project directions as real long-running projects, not just project records.
+- Use the stress-suite projects to validate PM reasoning, technology-stack selection, runtime detection, auto-repair, and GitHub publishing under varied stacks.
+- Add deeper support for Python/FastAPI, Rust, Go, and Docker Compose scaffolding and evals as those stress projects expose real needs.
+- Add a browser adapter for generated project visual checks, including responsive layout, overflow, console errors, and interaction smoke tests.
+
+## Deferred
+
+- Multi-user SaaS.
+- Role-based permissions.
+- Hosted remote workers.
+- Automatic PR merge.
+- Non-GitHub forge support.
+- Plugin marketplace.

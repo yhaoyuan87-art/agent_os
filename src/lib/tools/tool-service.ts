@@ -4,7 +4,6 @@ import os from "node:os";
 import path from "node:path";
 import type { Project } from "@prisma/client";
 import { prisma } from "@/lib/db/prisma";
-import { getProject } from "@/lib/projects/project-service";
 
 export const TOOL_RUN_STATUSES = {
   PASSED: "PASSED",
@@ -173,7 +172,7 @@ export async function getGitHubPublishPreview(
   let excludedChanges: string[] = [];
 
   if (!workspace) {
-    blockers.push("Project repoPath is not configured or is not a valid directory.");
+    blockers.push("项目没有配置有效的本地仓库路径。");
   } else {
     repository = await resolveGitHubRepository(project, workspace);
     currentBranch = await getCurrentGitBranch(workspace);
@@ -184,15 +183,15 @@ export async function getGitHubPublishPreview(
   }
 
   if (!repository) {
-    blockers.push("No supported github.com repository URL was found.");
+    blockers.push("没有找到支持的 github.com 仓库地址。");
   }
 
   if (!tokenConfigured) {
-    blockers.push("GITHUB_TOKEN or GH_TOKEN is not configured.");
+    blockers.push("没有配置 GITHUB_TOKEN 或 GH_TOKEN。");
   }
 
   if (!changes.length) {
-    blockers.push("No publishable local changes were found to commit.");
+    blockers.push("没有找到可提交的本地可发布改动。");
   }
 
   return {
@@ -212,11 +211,11 @@ export async function getGitHubPublishPreview(
     ready: blockers.length === 0,
     blockers,
     steps: [
-      "Create or switch to the publish branch.",
-      "Stage only the reviewed publishable files.",
-      "Create one commit with the message below.",
-      "Push the branch to GitHub using the local token.",
-      "Open a pull request against the selected base branch.",
+      "创建或切换到发布分支。",
+      "只 stage 已审查的可发布文件。",
+      "使用下方提交信息创建一个 commit。",
+      "使用本地 token 将分支推送到 GitHub。",
+      "向选定的目标分支打开 Pull Request。",
     ],
   };
 }
@@ -225,13 +224,13 @@ function renderDefaultPullRequestBody(projectName: string) {
   return [
     "## Summary",
     "",
-    `- Publish local Agent OS changes for ${projectName}.`,
-    "- Capture the current workspace changes in a reviewable pull request.",
+    `- 发布 ${projectName} 的本地 Agent OS 改动。`,
+    "- 将当前工作区改动沉淀为可 review 的 Pull Request。",
     "",
     "## Validation",
     "",
-    "- Review the Agent OS tool run output.",
-    "- Run project eval checks before merge if applicable.",
+    "- 检查 Agent OS 工具运行输出。",
+    "- 合并前按需运行项目 Eval 检查。",
   ].join("\n");
 }
 
@@ -262,30 +261,30 @@ export async function publishProjectToGitHub(
 const TOOL_ADAPTERS: ToolAdapter[] = [
   {
     id: TOOL_ADAPTER_IDS.FILESYSTEM,
-    label: "Filesystem",
-    description: "Checks project workspace access and key Agent OS folders.",
-    capabilities: ["read workspace", "inspect folders", "resolve paths"],
+    label: "文件系统",
+    description: "检查项目工作区访问权限和关键 Agent OS 目录。",
+    capabilities: ["读取工作区", "检查目录", "解析路径"],
     run: runFilesystemTool,
   },
   {
     id: TOOL_ADAPTER_IDS.TERMINAL,
-    label: "Terminal",
-    description: "Checks shell execution and git status in the workspace.",
-    capabilities: ["run commands", "capture output", "git status"],
+    label: "终端",
+    description: "检查工作区内的 shell 执行能力和 git 状态。",
+    capabilities: ["运行命令", "捕获输出", "git 状态"],
     run: runTerminalTool,
   },
   {
     id: TOOL_ADAPTER_IDS.GITHUB,
     label: "GitHub",
-    description: "Checks repository metadata and publishes branches, commits, pushes, and pull requests.",
+    description: "检查仓库元数据，并发布分支、提交、推送和 Pull Request。",
     capabilities: [
-      "detect repo URL",
-      "inspect git remote",
-      "read repository metadata",
-      "create branch",
-      "commit changes",
-      "push branch",
-      "create pull request",
+      "检测仓库地址",
+      "检查 git remote",
+      "读取仓库元数据",
+      "创建分支",
+      "提交改动",
+      "推送分支",
+      "创建 Pull Request",
     ],
     run: runGithubTool,
   },
@@ -689,6 +688,10 @@ async function pushGitHubBranch(
   return runGit(
     [
       "-c",
+      "http.proxy=http://127.0.0.1:10808",
+      "-c",
+      "https.proxy=http://127.0.0.1:10808",
+      "-c",
       `http.https://github.com/.extraheader=AUTHORIZATION: basic ${authHeader}`,
       "push",
       "-u",
@@ -732,6 +735,16 @@ async function createGitHubPullRequest(
     const data = parseJsonObject(text);
 
     if (!response.ok) {
+      const existingPullRequest = await findExistingGitHubPullRequest(
+        repository,
+        input,
+        token,
+      );
+
+      if (response.status === 422 && existingPullRequest.ok) {
+        return existingPullRequest;
+      }
+
       return {
         ok: false,
         output: [
@@ -758,6 +771,67 @@ async function createGitHubPullRequest(
         error instanceof Error
           ? `GitHub PR request failed: ${error.message}`
           : "GitHub PR request failed.",
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function findExistingGitHubPullRequest(
+  repository: { owner: string; repo: string },
+  input: {
+    head: string;
+    base: string;
+  },
+  token: string,
+) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), TOOL_TIMEOUT_MS);
+  const searchParams = new URLSearchParams({
+    state: "open",
+    head: `${repository.owner}:${input.head}`,
+    base: input.base,
+  });
+
+  try {
+    const response = await fetch(
+      `https://api.github.com/repos/${repository.owner}/${repository.repo}/pulls?${searchParams}`,
+      {
+        signal: controller.signal,
+        headers: {
+          Accept: "application/vnd.github+json",
+          Authorization: `Bearer ${token}`,
+          "User-Agent": "agent-os-v1",
+        },
+      },
+    );
+    const text = await response.text();
+    const data = parseJsonArray(text);
+    const pullRequest = data?.[0];
+
+    if (!response.ok || !pullRequest) {
+      return {
+        ok: false,
+        output: "No reusable open pull request was found.",
+      };
+    }
+
+    return {
+      ok: true,
+      output: [
+        "Pull request already exists; reused the open PR for this branch.",
+        `Pull request: ${String(pullRequest.html_url ?? "unknown")}`,
+        `Number: ${String(pullRequest.number ?? "unknown")}`,
+        `State: ${String(pullRequest.state ?? "unknown")}`,
+      ].join("\n"),
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      output:
+        error instanceof Error
+          ? `Existing PR lookup failed: ${error.message}`
+          : "Existing PR lookup failed.",
     };
   } finally {
     clearTimeout(timeout);
@@ -829,20 +903,7 @@ async function listPublishableChanges(workspace: string) {
     };
   }
 
-  const changes = status.output
-    .split(/\r?\n/)
-    .map(parseStatusLine)
-    .filter((change): change is PublishChange => Boolean(change));
-  const included: PublishChange[] = [];
-  const excluded: PublishChange[] = [];
-
-  for (const change of changes) {
-    if (isExcludedPublishPath(change.path)) {
-      excluded.push(change);
-    } else {
-      included.push(change);
-    }
-  }
+  const { included, excluded } = splitPublishableChangesFromStatus(status.output);
 
   return {
     included: included.slice(0, MAX_CHANGE_PREVIEW_ITEMS),
@@ -875,6 +936,25 @@ function parseStatusLine(line: string): PublishChange | null {
     line: trimmedLine,
     path: path.replaceAll("\\", "/"),
   };
+}
+
+export function splitPublishableChangesFromStatus(statusOutput: string) {
+  const changes = statusOutput
+    .split(/\r?\n/)
+    .map(parseStatusLine)
+    .filter((change): change is PublishChange => Boolean(change));
+  const included: PublishChange[] = [];
+  const excluded: PublishChange[] = [];
+
+  for (const change of changes) {
+    if (isExcludedPublishPath(change.path)) {
+      excluded.push(change);
+    } else {
+      included.push(change);
+    }
+  }
+
+  return { included, excluded };
 }
 
 export function isExcludedPublishPath(filePath: string) {
@@ -1122,6 +1202,15 @@ function parseJsonObject(value: string) {
   }
 }
 
+function parseJsonArray(value: string) {
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? (parsed as Array<Record<string, unknown>>) : null;
+  } catch {
+    return null;
+  }
+}
+
 function getGithubToken() {
   return optionalText(process.env.GITHUB_TOKEN) ?? optionalText(process.env.GH_TOKEN);
 }
@@ -1324,4 +1413,8 @@ function formatCommandOutput(result: { exitCode: number | null; output: string }
 function optionalText(value?: string | null) {
   const trimmed = value?.trim();
   return trimmed ? trimmed : null;
+}
+
+function getProject(projectId: string) {
+  return prisma.project.findUnique({ where: { id: projectId } });
 }
