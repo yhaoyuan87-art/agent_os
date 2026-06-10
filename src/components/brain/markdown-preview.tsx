@@ -6,22 +6,21 @@ type MarkdownPreviewProps = {
 
 export function MarkdownPreview({ content }: MarkdownPreviewProps) {
   return (
-    <div className="space-y-4 text-sm leading-6 text-slate-700">
+    <div className="space-y-4 text-sm leading-7 text-[#c6d6ce]">
       <ReactMarkdown
         components={{
           h1: ({ children }) => (
-            <h1 className="text-2xl font-semibold text-slate-950">
-              {children}
-            </h1>
+            <h1 className="text-2xl font-bold text-white">{children}</h1>
           ),
           h2: ({ children }) => (
-            <h2 className="border-b border-slate-200 pb-1 text-lg font-semibold text-slate-950">
+            <h2 className="border-b border-white/10 pb-2 text-lg font-bold text-white">
               {children}
             </h2>
           ),
           h3: ({ children }) => (
-            <h3 className="font-semibold text-slate-950">{children}</h3>
+            <h3 className="font-bold text-[#9dffd0]">{children}</h3>
           ),
+          p: ({ children }) => <p className="break-words">{children}</p>,
           ul: ({ children }) => (
             <ul className="list-disc space-y-1 pl-5">{children}</ul>
           ),
@@ -29,18 +28,18 @@ export function MarkdownPreview({ content }: MarkdownPreviewProps) {
             <ol className="list-decimal space-y-1 pl-5">{children}</ol>
           ),
           code: ({ children }) => (
-            <code className="rounded bg-slate-100 px-1 py-0.5 font-mono text-xs text-slate-950">
+            <code className="rounded border border-white/10 bg-black/40 px-1.5 py-0.5 font-mono text-xs text-[#9dffd0]">
               {children}
             </code>
           ),
           pre: ({ children }) => (
-            <pre className="overflow-x-auto rounded-md bg-slate-950 p-4 text-xs text-white">
+            <pre className="overflow-x-auto rounded-md border border-white/10 bg-black/60 p-4 text-xs text-[#d9f6e8]">
               {children}
             </pre>
           ),
         }}
       >
-        {content || "_Empty document._"}
+        {content || "_空文档。_"}
       </ReactMarkdown>
     </div>
   );

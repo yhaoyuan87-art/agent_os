@@ -1,14 +1,16 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { AppHeader } from "@/components/layout/app-header";
-import { EvalOutput } from "@/components/eval/eval-output";
 import { runEvalAction } from "@/app/projects/[projectId]/eval/actions";
+import { EvalOutput } from "@/components/eval/eval-output";
+import { AppHeader } from "@/components/layout/app-header";
+import { ProjectModuleNav } from "@/components/projects/project-module-nav";
 import {
   getEvalGate,
   getEvalProfile,
   listEvalResults,
 } from "@/lib/eval/eval-service";
-import { getProject } from "@/lib/projects/project-service";
+import { getProject } from "@/lib/projects/project-query-service";
+import { reviewProjectOutcome } from "@/lib/review/project-review-service";
 import { listTasks } from "@/lib/tasks/task-service";
 
 type EvalPageProps = {
@@ -16,11 +18,11 @@ type EvalPageProps = {
 };
 
 const EVAL_OPTIONS = [
-  ["ALL", "All"],
+  ["ALL", "全部"],
   ["LINT", "Lint"],
-  ["TYPECHECK", "Typecheck"],
-  ["UNIT_TEST", "Unit Test"],
-  ["BUILD", "Build"],
+  ["TYPECHECK", "类型检查"],
+  ["UNIT_TEST", "单元测试"],
+  ["BUILD", "构建"],
 ];
 
 export default async function EvalPage({ params }: EvalPageProps) {
@@ -31,13 +33,15 @@ export default async function EvalPage({ params }: EvalPageProps) {
     notFound();
   }
 
-  const [results, tasks, profile, strictGate, partialGate] = await Promise.all([
-    listEvalResults(project.id),
-    listTasks(project.id),
-    getEvalProfile(project.id),
-    getEvalGate(project.id),
-    getEvalGate(project.id, { allowPartial: true }),
-  ]);
+  const [results, tasks, profile, strictGate, partialGate, reviewReport] =
+    await Promise.all([
+      listEvalResults(project.id),
+      listTasks(project.id),
+      getEvalProfile(project.id),
+      getEvalGate(project.id),
+      getEvalGate(project.id, { allowPartial: true }),
+      reviewProjectOutcome(project.id),
+    ]);
   const runAction = runEvalAction.bind(null, project.id);
   const gateState = strictGate.passed
     ? "READY"
@@ -48,53 +52,57 @@ export default async function EvalPage({ params }: EvalPageProps) {
   return (
     <>
       <AppHeader />
-      <main className="mx-auto w-full max-w-6xl flex-1 px-6 py-8">
-        <div className="mb-6 flex items-start justify-between gap-4">
+      <main className="ao-page ao-module-page flex-1">
+        <div className="ao-page-header ao-enter">
           <div>
-            <Link
-              href={`/projects/${project.id}`}
-              className="text-sm text-slate-600 hover:text-slate-950"
-            >
-              Back to project
+            <Link href={`/projects/${project.id}`} className="ao-back-link">
+              返回项目
             </Link>
-            <h1 className="mt-4 text-3xl font-semibold text-slate-950">Eval</h1>
-            <p className="mt-2 max-w-3xl text-sm text-slate-600">
-              Run lint, typecheck, unit test, and build checks before Agent
-              execution is introduced.
+            <p className="ao-label mt-5">质量门禁</p>
+            <h1 className="ao-title mt-3 text-4xl">Eval 驾驶舱</h1>
+            <p className="ao-copy mt-3 max-w-3xl text-sm">
+              在执行 Agent 或发布 PR 前运行 lint、类型检查、单元测试和构建检查。
             </p>
           </div>
-          <div className="rounded-md border border-slate-200 bg-white px-4 py-3 text-right text-xs text-slate-500">
-            <p className="font-medium text-slate-700">Eval workspace</p>
-            <p className="mt-1 max-w-sm break-all">
-              {profile.workspace ?? "No valid repoPath configured"}
-            </p>
-            <p className="mt-2 font-medium text-slate-700">Adapter</p>
+          <div className="ao-panel max-w-md px-4 py-3 text-right text-xs text-[#99aaa1]">
+            <p className="font-bold text-white">Eval 工作区</p>
+            <p className="mt-1 break-all">{profile.workspace ?? "未配置有效本地仓库路径"}</p>
+            <p className="mt-2 font-bold text-white">适配器</p>
             <p className="mt-1">{profile.adapterLabel}</p>
-            <p className="mt-1 text-slate-400">
-              {profile.adapterId ?? "not_detected"} - {profile.targetCount} target
-              {profile.targetCount === 1 ? "" : "s"}
+            <p className="mt-1 text-[#64746d]">
+              {profile.adapterId ?? "未检测到"} · {profile.targetCount} 个目标
             </p>
-            {profile.targetLabels.length ? (
-              <div className="mt-2 space-y-1">
-                {profile.targetLabels.map((label) => (
-                  <p key={label} className="break-all text-slate-500">
-                    {label}
-                  </p>
-                ))}
-              </div>
-            ) : null}
           </div>
         </div>
 
-        <section className="rounded-md border border-slate-200 bg-white p-5">
-          <h2 className="text-lg font-semibold text-slate-950">Run Eval</h2>
-          <form action={runAction} className="mt-4 grid gap-4 md:grid-cols-3">
+        <ProjectModuleNav projectId={project.id} active="eval" />
+
+        <section className="ao-v2-eval-deck ao-enter">
+          <div className="ao-v2-eval-deck-copy">
+            <span>QUALITY GATE</span>
+            <h2>
+              <span>质量先过线，</span>
+              <span>Agent 再放行。</span>
+            </h2>
+            <p>
+              Eval 把 lint、类型、测试、构建和项目自评合成门禁信号，避免任务还没验收就进入发布。
+            </p>
+          </div>
+          <div className="ao-v2-eval-track">
+            <EvalTrackItem label="严格门禁" value={strictGate.passed ? "通过" : "阻塞"} ok={strictGate.passed} />
+            <EvalTrackItem label="Partial" value={partialGate.passed ? "通过" : "阻塞"} ok={partialGate.passed} />
+            <EvalTrackItem label="自评分" value={String(reviewReport.score.overall)} ok={reviewReport.score.overall >= 80} />
+            <EvalTrackItem label="记录" value={String(results.length)} ok={results.length > 0} />
+          </div>
+        </section>
+
+        <section className="ao-panel ao-enter p-5">
+          <p className="ao-label">运行</p>
+          <h2 className="mt-2 text-xl font-bold text-white">运行 Eval</h2>
+          <form action={runAction} className="mt-5 grid gap-4 md:grid-cols-3">
             <label className="block">
-              <span className="text-sm font-medium text-slate-700">Type</span>
-              <select
-                name="type"
-                className="mt-2 w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-950 outline-none focus:border-slate-900"
-              >
+              <span className="ao-label">类型</span>
+              <select name="type" className="ao-input mt-2">
                 {EVAL_OPTIONS.map(([value, label]) => (
                   <option key={value} value={value}>
                     {label}
@@ -104,14 +112,9 @@ export default async function EvalPage({ params }: EvalPageProps) {
             </label>
 
             <label className="block">
-              <span className="text-sm font-medium text-slate-700">
-                Related Task
-              </span>
-              <select
-                name="taskId"
-                className="mt-2 w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-950 outline-none focus:border-slate-900"
-              >
-                <option value="">None</option>
+              <span className="ao-label">关联任务</span>
+              <select name="taskId" className="ao-input mt-2">
+                <option value="">不关联</option>
                 {tasks.map((task) => (
                   <option key={task.id} value={task.id}>
                     {task.title}
@@ -121,46 +124,68 @@ export default async function EvalPage({ params }: EvalPageProps) {
             </label>
 
             <div className="flex items-end">
-              <button
-                type="submit"
-                className="w-full rounded-md bg-slate-950 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
-              >
-                Run Eval
+              <button type="submit" className="ao-button-primary w-full">
+                运行 Eval
               </button>
             </div>
           </form>
         </section>
 
-        <section className="mt-6 rounded-md border border-slate-200 bg-white p-5">
+        <section className="ao-panel mt-6 p-5">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
-              <h2 className="text-lg font-semibold text-slate-950">
-                Agent Gate
-              </h2>
-              <p className="mt-1 text-sm text-slate-600">
-                Agent execution should start only after Eval passes. Partial can
-                be allowed explicitly when skipped checks are acceptable.
+              <p className="ao-label">Agent 准入</p>
+              <h2 className="mt-2 text-xl font-bold text-white">门禁状态</h2>
+              <p className="ao-copy mt-2 text-sm">
+                Agent 应在 Eval 通过后执行；明确接受跳过项时，可以允许 Partial。
               </p>
             </div>
-            <span
-              className={`rounded px-2 py-1 text-xs font-semibold ${gateClass(gateState)}`}
-            >
-              {gateState}
+            <span className={`rounded-md border px-2 py-1 text-xs font-bold ${gateClass(gateState)}`}>
+              {formatGateState(gateState)}
             </span>
           </div>
           <div className="mt-4 grid gap-3 md:grid-cols-2">
             <GateSummary
-              title="Strict"
-              description="Requires all checks to be PASSED."
+              title="严格"
+              description="要求所有检查都是 PASSED。"
               passed={strictGate.passed}
               summary={strictGate.summary}
             />
             <GateSummary
-              title="Allow Partial"
-              description="Accepts PASSED or PARTIAL, but still blocks FAILED, SKIPPED, and NOT_RUN."
+              title="允许 Partial"
+              description="接受 PASSED 或 PARTIAL，但仍会阻塞 FAILED、SKIPPED 和 NOT_RUN。"
               passed={partialGate.passed}
               summary={partialGate.summary}
             />
+          </div>
+        </section>
+
+        <section className="ao-panel mt-6 p-5">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div>
+              <p className="ao-label">Review</p>
+              <h2 className="mt-2 text-xl font-bold text-white">项目自评报告</h2>
+              <p className="ao-copy mt-2 max-w-3xl text-sm">
+                根据当前代码、Brain、任务、Eval 和 GitHub 记录生成自评，失败项应进入修复循环。
+              </p>
+            </div>
+            <div className="rounded-md border border-[#44f2aa]/30 bg-[#07140f] px-4 py-3 text-right text-white">
+              <p className="text-xs text-[#99aaa1]">综合分</p>
+              <p className="text-2xl font-bold">{reviewReport.score.overall}</p>
+            </div>
+          </div>
+
+          <div className="mt-4 grid gap-3 md:grid-cols-4">
+            <ReviewScore label="产品" value={reviewReport.score.product} />
+            <ReviewScore label="自动化" value={reviewReport.score.automation} />
+            <ReviewScore label="验证" value={reviewReport.score.verification} />
+            <ReviewScore label="记忆" value={reviewReport.score.memory} />
+          </div>
+
+          <div className="mt-5 grid min-w-0 gap-4 lg:grid-cols-3">
+            <ReviewList title="优势" items={reviewReport.strengths} empty="暂无明确优势。" />
+            <ReviewList title="需要处理" items={reviewReport.issues} empty="暂无发现的问题。" />
+            <ReviewList title="证据" items={reviewReport.evidence} empty="暂无证据。" />
           </div>
         </section>
 
@@ -168,18 +193,13 @@ export default async function EvalPage({ params }: EvalPageProps) {
           {["LINT", "TYPECHECK", "UNIT_TEST", "BUILD"].map((type) => {
             const latest = results.find((result) => result.type === type);
             return (
-              <div
-                key={type}
-                className="rounded-md border border-slate-200 bg-white p-4"
-              >
-                <p className="text-xs font-semibold uppercase text-slate-500">
-                  {type}
+              <div key={type} className="ao-metric">
+                <p className="ao-label">{formatEvalType(type)}</p>
+                <p className={`mt-2 text-lg font-bold ${statusClass(latest?.status)}`}>
+                  {formatEvalStatus(latest?.status ?? "NOT_RUN")}
                 </p>
-                <p className={`mt-2 text-lg font-semibold ${statusClass(latest?.status)}`}>
-                  {latest?.status ?? "NOT_RUN"}
-                </p>
-                <p className="mt-1 text-xs text-slate-500">
-                  {latest ? formatDuration(latest.durationMs) : "No result yet"}
+                <p className="mt-1 text-xs text-[#99aaa1]">
+                  {latest ? formatDuration(latest.durationMs) : "暂无结果"}
                 </p>
               </div>
             );
@@ -187,29 +207,28 @@ export default async function EvalPage({ params }: EvalPageProps) {
         </section>
 
         <section className="mt-6 space-y-4">
-          <h2 className="text-lg font-semibold text-slate-950">History</h2>
+          <div>
+            <p className="ao-label">记录</p>
+            <h2 className="mt-1 text-xl font-bold text-white">Eval 历史</h2>
+          </div>
           {results.length ? (
             results.map((result) => (
-              <article
-                key={result.id}
-                className="rounded-md border border-slate-200 bg-white p-5"
-              >
+              <article key={result.id} className="ao-panel min-w-0 p-5">
                 <div className="flex flex-wrap items-start justify-between gap-4">
-                  <div>
-                    <h3 className="font-semibold text-slate-950">
-                      {result.type} -{" "}
+                  <div className="min-w-0">
+                    <h3 className="font-bold text-white">
+                      {formatEvalType(result.type)}{" "}
                       <span className={statusClass(result.status)}>
-                        {result.status}
+                        {formatEvalStatus(result.status)}
                       </span>
                     </h3>
-                    <p className="mt-1 text-xs text-slate-500">
-                      {formatDate(result.createdAt)} -{" "}
-                      {formatDuration(result.durationMs)}
-                      {result.task ? ` - ${result.task.title}` : ""}
+                    <p className="mt-1 text-xs text-[#99aaa1]">
+                      {formatDate(result.createdAt)} · {formatDuration(result.durationMs)}
+                      {result.task ? ` · ${result.task.title}` : ""}
                     </p>
                   </div>
-                  <code className="rounded bg-slate-100 px-2 py-1 text-xs text-slate-700">
-                    {result.command || "skipped"}
+                  <code className="inline-block max-w-full break-all rounded-md border border-white/10 bg-black/40 px-2 py-1 text-xs text-[#d9f6e8]">
+                    {result.command || "已跳过"}
                   </code>
                 </div>
                 <div className="mt-4">
@@ -218,19 +237,61 @@ export default async function EvalPage({ params }: EvalPageProps) {
               </article>
             ))
           ) : (
-            <div className="rounded-md border border-dashed border-slate-300 bg-white px-6 py-12 text-center">
-              <h2 className="text-lg font-medium text-slate-950">
-                No eval results yet
-              </h2>
-              <p className="mx-auto mt-2 max-w-md text-sm text-slate-600">
-                Run the first eval to record lint, typecheck, test, or build
-                output.
+            <div className="ao-panel border-dashed px-6 py-12 text-center">
+              <h2 className="text-lg font-bold text-white">暂无 Eval 结果</h2>
+              <p className="mx-auto mt-2 max-w-md text-sm text-[#99aaa1]">
+                运行第一次 Eval 后，这里会记录 lint、类型检查、测试或构建输出。
               </p>
             </div>
           )}
         </section>
       </main>
     </>
+  );
+}
+
+function EvalTrackItem({
+  label,
+  value,
+  ok,
+}: {
+  label: string;
+  value: string;
+  ok: boolean;
+}) {
+  return (
+    <div className={`ao-v2-eval-track-item ${ok ? "is-ok" : "is-warn"}`}>
+      <span>{label}</span>
+      <strong>{value}</strong>
+    </div>
+  );
+}
+
+function ReviewScore({ label, value }: { label: string; value: number }) {
+  return (
+    <div className="ao-metric">
+      <p className="ao-label">{label}</p>
+      <p className="mt-2 text-2xl font-bold text-white">{value}</p>
+    </div>
+  );
+}
+
+function ReviewList({ title, items, empty }: { title: string; items: string[]; empty: string }) {
+  return (
+    <div className="rounded-md border border-white/10 bg-black/25 p-4">
+      <h3 className="text-sm font-bold text-white">{title}</h3>
+      {items.length ? (
+        <ul className="mt-3 min-w-0 space-y-2 text-sm text-[#c6d6ce]">
+          {items.map((item) => (
+            <li key={item} className="break-words">
+              {item}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="mt-3 text-sm text-[#99aaa1]">{empty}</p>
+      )}
+    </div>
   );
 }
 
@@ -246,54 +307,89 @@ function GateSummary({
   summary: string;
 }) {
   return (
-    <div className="rounded-md border border-slate-200 bg-slate-50 p-4">
+    <div className="rounded-md border border-white/10 bg-black/25 p-4">
       <div className="flex items-center justify-between gap-3">
-        <h3 className="text-sm font-semibold text-slate-950">{title}</h3>
+        <h3 className="text-sm font-bold text-white">{title}</h3>
         <span
-          className={`rounded px-2 py-1 text-xs font-semibold ${
-            passed ? "bg-emerald-50 text-emerald-700" : "bg-red-50 text-red-700"
+          className={`rounded-md border px-2 py-1 text-xs font-bold ${
+            passed
+              ? "border-[#44f2aa]/40 bg-[#44f2aa]/10 text-[#8dffc8]"
+              : "border-[#ff6b7d]/40 bg-[#ff6b7d]/10 text-[#ff9aaa]"
           }`}
         >
-          {passed ? "PASS" : "BLOCK"}
+          {passed ? "通过" : "阻塞"}
         </span>
       </div>
-      <p className="mt-2 text-xs text-slate-500">{description}</p>
-      <p className="mt-2 text-xs text-slate-700">{summary}</p>
+      <p className="mt-2 text-xs text-[#99aaa1]">{description}</p>
+      <p className="mt-2 text-xs text-[#c6d6ce]">{summary}</p>
     </div>
   );
 }
 
 function gateClass(status: string) {
   if (status === "READY") {
-    return "bg-emerald-50 text-emerald-700";
+    return "border-[#44f2aa]/40 bg-[#44f2aa]/10 text-[#8dffc8]";
   }
 
   if (status === "READY_WITH_PARTIAL") {
-    return "bg-amber-50 text-amber-700";
+    return "border-[#ffcc66]/40 bg-[#ffcc66]/10 text-[#ffdc8a]";
   }
 
-  return "bg-red-50 text-red-700";
+  return "border-[#ff6b7d]/40 bg-[#ff6b7d]/10 text-[#ff9aaa]";
+}
+
+function formatGateState(status: string) {
+  const labels: Record<string, string> = {
+    READY: "就绪",
+    READY_WITH_PARTIAL: "部分就绪",
+    BLOCKED: "阻塞",
+  };
+
+  return labels[status] ?? status;
+}
+
+function formatEvalType(type: string) {
+  const labels: Record<string, string> = {
+    LINT: "Lint",
+    TYPECHECK: "类型检查",
+    UNIT_TEST: "单元测试",
+    BUILD: "构建",
+  };
+
+  return labels[type] ?? type;
+}
+
+function formatEvalStatus(status: string) {
+  const labels: Record<string, string> = {
+    PASSED: "通过",
+    FAILED: "失败",
+    PARTIAL: "部分通过",
+    SKIPPED: "已跳过",
+    NOT_RUN: "未运行",
+  };
+
+  return labels[status] ?? status;
 }
 
 function statusClass(status?: string | null) {
   if (status === "PASSED") {
-    return "text-emerald-700";
+    return "text-[#44f2aa]";
   }
 
   if (status === "FAILED") {
-    return "text-red-700";
+    return "text-[#ff6b7d]";
   }
 
   if (status === "PARTIAL" || status === "SKIPPED") {
-    return "text-amber-700";
+    return "text-[#ffcc66]";
   }
 
-  return "text-slate-500";
+  return "text-[#99aaa1]";
 }
 
 function formatDuration(durationMs?: number | null) {
   if (durationMs == null) {
-    return "No duration";
+    return "无耗时";
   }
 
   if (durationMs < 1000) {
@@ -304,7 +400,7 @@ function formatDuration(durationMs?: number | null) {
 }
 
 function formatDate(date: Date) {
-  return new Intl.DateTimeFormat("en", {
+  return new Intl.DateTimeFormat("zh-CN", {
     month: "short",
     day: "numeric",
     hour: "2-digit",

@@ -1,9 +1,9 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { updateProjectAction } from "@/app/projects/actions";
 import { AppHeader } from "@/components/layout/app-header";
 import { ProjectForm } from "@/components/projects/project-form";
-import { updateProjectAction } from "@/app/projects/actions";
-import { getProject } from "@/lib/projects/project-service";
+import { getProject } from "@/lib/projects/project-query-service";
 
 type EditProjectPageProps = {
   params: Promise<{ projectId: string }>;
@@ -22,25 +22,19 @@ export default async function EditProjectPage({ params }: EditProjectPageProps) 
   return (
     <>
       <AppHeader />
-      <main className="mx-auto w-full max-w-3xl flex-1 px-6 py-8">
-        <Link
-          href={`/projects/${project.id}`}
-          className="text-sm text-slate-600 hover:text-slate-950"
-        >
-          Back to project
+      <main className="ao-page max-w-4xl flex-1">
+        <Link href={`/projects/${project.id}`} className="ao-back-link">
+          返回项目
         </Link>
-        <div className="mt-6 rounded-md border border-slate-200 bg-white p-6">
-          <h1 className="text-2xl font-semibold text-slate-950">
-            Edit Project
-          </h1>
-          <p className="mt-1 text-sm text-slate-600">
-            Update the project metadata used by Agent OS.
-          </p>
+        <div className="ao-panel-strong ao-enter mt-6 p-6">
+          <p className="ao-label">项目设置</p>
+          <h1 className="ao-title mt-3 text-3xl">编辑项目</h1>
+          <p className="ao-copy mt-2 text-sm">更新 AgentOS 使用的项目元数据。</p>
           <div className="mt-8">
             <ProjectForm
               action={updateAction}
               project={project}
-              submitLabel="Save Changes"
+              submitLabel="保存修改"
             />
           </div>
         </div>

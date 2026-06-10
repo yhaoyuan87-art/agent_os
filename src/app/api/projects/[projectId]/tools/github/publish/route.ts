@@ -22,7 +22,10 @@ export async function POST(
       confirm: body.confirm === true,
     });
 
-    return Response.json({ run }, { status: 201 });
+    return Response.json(
+      { run },
+      { status: run.status === "PASSED" ? 201 : 409 },
+    );
   } catch (error) {
     return Response.json(
       { error: error instanceof Error ? error.message : "Invalid request." },

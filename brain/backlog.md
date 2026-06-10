@@ -1,47 +1,63 @@
 # Backlog
 
-## Ideas
+## High Priority
 
-- Project overview dashboard with current task, gate state, latest run, latest PR, and tool health.
-- Timeline view combining task history, eval results, tool runs, agent runs, and GitHub publish events.
-- Agent run detail page with collapsible log, command output, diff summary, and full diff.
-- Eval result detail page with adapter target information and command duration breakdown.
-- GitHub publish dry run that previews branch, status, staged files, and PR payload without pushing.
-- Reuse existing PR when publishing the same branch again.
-- Detect GitHub token scopes and show whether contents write and pull requests write are available.
-- Add Browser adapter for local web app checks and screenshots.
-- Add setup wizard for new projects.
-- Add import from existing repo: detect package manager, scripts, GitHub remote, and existing brain files.
-- Add ADR listing filters by status.
-- Add task templates for bug fix, feature, refactor, documentation, and release.
-- Add project health score based on docs, active task, eval gate, tools, and recent agent run.
+- Build repeatable browser visual review tooling:
+  - desktop and mobile screenshots,
+  - horizontal overflow detection,
+  - console error collection,
+  - core interaction smoke tests,
+  - generated-project URL checks.
+- Persist batch entities:
+  - batch number,
+  - branch,
+  - task ids,
+  - execution status,
+  - eval status,
+  - review status,
+  - repair attempts,
+  - draft PR URL.
+- Add a batch timeline UI that links task history, agent runs, evals, review reports, repair attempts, and publish output.
+- Add review report persistence so pre-publish review evidence is visible after Startup publishes or blocks.
+- Add full API documentation for `/api/projects`, runtime controls, publish preview, startup actions, and stress-suite creation.
 
-## Candidates
+## Medium Priority
 
-- Write service tests for `syncTaskDocuments`.
-- Write service tests for `resolveBrainPath` path escape protection.
-- Write service tests for `getEvalGate`.
-- Write service tests for GitHub branch name normalization and publish confirmation blocking.
-- Add error boundaries and not-found pages for project subroutes.
-- Add loading states for slow eval, tool, and agent routes.
-- Add `typecheck` script to `package.json` so eval can run explicit type checks instead of relying only on build.
-- Add structured constants for project statuses instead of raw strings in forms.
-- Add confirmation UI for project deletion.
-- Improve Tools page density and separate health checks from publish actions.
-- Add API docs for `/api/projects`.
-- Update README with full Agent OS local setup.
-- Add `prisma db push` or migration setup notes.
-- Add environment variable reference for `DATABASE_URL`, `GITHUB_TOKEN`, `GH_TOKEN`, `CODEX_CLI_PATH`, and `CODEX_CLI_MODEL`.
+- Add run detail pages for AgentRun, EvalResult, and ToolRun.
+- Add project import wizard for existing repos.
+- Add richer GitHub token capability checks and user-facing scope diagnostics.
+- Add explicit package manager detection and lockfile-aware commands for generated projects.
+- Add persistent settings for default project parent folder, GitHub owner, and preferred Codex model.
+- Add environment setup diagnostics for Codex CLI, git, Node, Python, Rust, Go, Docker, and GitHub token.
+- Add structured error categories for blocked runs, failed commands, missing credentials, unsupported runtime, timeout, and publish conflict.
+
+## Stress Project Queue
+
+- Go high-concurrency service monitoring console.
+- Rust local file index/search tool.
+- Python/FastAPI machine-learning experiment manager.
+- Docker Compose multi-service lab.
+- Next.js content/community platform.
+- Vite/React data visualization workbench.
+- Node realtime task queue and WebSocket console.
+- Simulation/game project.
+- Local AI knowledge navigator.
+- Multi-source data quality auditor.
+
+## Quality Tasks
+
+- Add tests for pre-publish review report persistence once persistence exists.
+- Add tests for batch entity transitions once batch records exist.
+- Add tests for browser visual review once a browser adapter is available.
+- Add tests for GitHub delete behavior when token is missing, repo already deleted, and repo permission is insufficient.
+- Add tests for runtime start/stop behavior across unavailable local toolchains.
 
 ## Deferred
 
-- Multi-user accounts.
-- Role-based permissions.
-- Hosted SaaS deployment.
+- Authentication.
+- Team workflows.
+- Remote execution workers.
 - Automatic PR merge.
-- Automatic issue creation for every task.
-- Full secret management UI.
-- Cross-machine distributed agent execution.
-- Non-GitHub forge support such as GitLab or Bitbucket.
+- Issue tracker integrations.
+- Secret management UI.
 - Visual workflow builder.
-- Plugin marketplace.

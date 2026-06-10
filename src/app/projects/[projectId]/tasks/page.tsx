@@ -1,14 +1,15 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { AppHeader } from "@/components/layout/app-header";
-import { TaskForm } from "@/components/tasks/task-form";
 import {
   createTaskAction,
   deleteTaskAction,
   updateTaskAction,
   updateTaskStatusAction,
 } from "@/app/projects/[projectId]/tasks/actions";
-import { getProject } from "@/lib/projects/project-service";
+import { AppHeader } from "@/components/layout/app-header";
+import { ProjectModuleNav } from "@/components/projects/project-module-nav";
+import { TaskForm } from "@/components/tasks/task-form";
+import { getProject } from "@/lib/projects/project-query-service";
 import {
   getTaskWorkspace,
   listTasks,
@@ -43,71 +44,87 @@ export default async function TasksPage({
   const deleteAction = selectedTask
     ? deleteTaskAction.bind(null, project.id, selectedTask.id)
     : null;
+  const taskStatusCounts = Object.values(TASK_STATUSES).map((status) => ({
+    status,
+    count: tasks.filter((task) => task.status === status).length,
+  }));
 
   return (
     <>
       <AppHeader />
-      <main className="mx-auto w-full max-w-6xl flex-1 px-6 py-8">
-        <div className="mb-6 flex items-start justify-between gap-4">
+      <main className="ao-page ao-module-page flex-1">
+        <div className="ao-page-header ao-enter">
           <div>
-            <Link
-              href={`/projects/${project.id}`}
-              className="text-sm text-slate-600 hover:text-slate-950"
-            >
-              Back to project
+            <Link href={`/projects/${project.id}`} className="ao-back-link">
+              返回项目
             </Link>
-            <h1 className="mt-4 text-3xl font-semibold text-slate-950">
-              Tasks
-            </h1>
-            <p className="mt-2 max-w-3xl text-sm text-slate-600">
-              Create execution-ready tasks and keep the project `.agent`
-              documents in sync.
+            <p className="ao-label mt-5">任务队列</p>
+            <h1 className="ao-title mt-3 text-4xl">任务控制台</h1>
+            <p className="ao-copy mt-3 max-w-3xl text-sm">
+              查看、编辑和手动维护任务。启动向导生成任务后，可先在这里 review，再进入 Agent 执行。
             </p>
           </div>
-          <div className="rounded-md border border-slate-200 bg-white px-4 py-3 text-right text-xs text-slate-500">
-            <p className="font-medium text-slate-700">Agent root</p>
-            <p className="mt-1 max-w-sm break-all">{agentWorkspace}</p>
+          <div className="ao-panel max-w-md px-4 py-3 text-right text-xs text-[#99aaa1]">
+            <p className="font-bold text-white">Agent 工作目录</p>
+            <p className="mt-1 break-all">{agentWorkspace}</p>
           </div>
         </div>
 
-        <div className="grid gap-6 lg:grid-cols-[320px_1fr]">
+        <ProjectModuleNav projectId={project.id} active="tasks" />
+
+        <section className="ao-v2-task-radar ao-enter">
+          <div>
+            <span>QUEUE RADAR</span>
+            <h2>
+              <span>任务不是清单，</span>
+              <span>是生产线上的工件。</span>
+            </h2>
+            <p>先看队列分布，再决定要编辑、推进、阻塞还是交给 Agent 执行。</p>
+          </div>
+          <div className="ao-v2-task-radar-bars">
+            {taskStatusCounts.map((item) => (
+              <div key={item.status}>
+                <strong>{item.count}</strong>
+                <span>{formatTaskStatus(item.status)}</span>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <div className="grid gap-6 lg:grid-cols-[340px_1fr]">
           <aside className="space-y-4">
-            <div className="rounded-md border border-slate-200 bg-white p-3">
-              <p className="px-2 py-1 text-xs font-semibold uppercase text-slate-500">
-                Task List
-              </p>
+            <div className="ao-panel ao-enter p-3">
+              <p className="ao-label px-2 py-1">任务列表</p>
               {tasks.length ? (
                 <nav className="mt-2 space-y-1">
                   {tasks.map((task) => (
                     <Link
                       key={task.id}
                       href={`/projects/${project.id}/tasks?task=${task.id}`}
-                      className={`block rounded-md px-3 py-2 text-sm ${
+                      className={`block rounded-md border px-3 py-2 text-sm transition ${
                         task.id === selectedTask?.id
-                          ? "bg-slate-950 text-white"
-                          : "text-slate-700 hover:bg-slate-100"
+                          ? "border-[#44f2aa]/50 bg-[#44f2aa]/12 text-white"
+                          : "border-transparent text-[#c6d6ce] hover:border-white/10 hover:bg-white/[0.04]"
                       }`}
                     >
-                      <span className="block font-medium">{task.title}</span>
+                      <span className="block font-bold">{task.title}</span>
                       <span className="mt-1 block text-xs opacity-75">
-                        {task.status} - {task.priority}
+                        {formatTaskStatus(task.status)} · {formatTaskPriority(task.priority)}
                       </span>
                     </Link>
                   ))}
                 </nav>
               ) : (
-                <p className="px-2 py-6 text-sm text-slate-500">
-                  No tasks yet.
+                <p className="px-2 py-6 text-sm text-[#99aaa1]">
+                  暂无任务。生成 Brain 后，首批任务会出现在这里。
                 </p>
               )}
             </div>
 
-            <div className="rounded-md border border-slate-200 bg-white p-4">
-              <h2 className="text-sm font-semibold text-slate-950">
-                New Task
-              </h2>
+            <div className="ao-panel ao-enter p-4">
+              <h2 className="text-sm font-bold text-white">新建任务</h2>
               <div className="mt-4">
-                <TaskForm action={createAction} submitLabel="Create Task" />
+                <TaskForm action={createAction} submitLabel="创建任务" />
               </div>
             </div>
           </aside>
@@ -115,18 +132,19 @@ export default async function TasksPage({
           <section className="space-y-6">
             {selectedTask ? (
               <>
-                <div className="rounded-md border border-slate-200 bg-white p-5">
-                  <div className="flex items-start justify-between gap-4">
+                <div className="ao-panel-strong p-5">
+                  <div className="flex flex-wrap items-start justify-between gap-4">
                     <div>
-                      <h2 className="text-xl font-semibold text-slate-950">
+                      <p className="ao-label">{formatTaskPriority(selectedTask.priority)}</p>
+                      <h2 className="mt-2 text-2xl font-bold text-white">
                         {selectedTask.title}
                       </h2>
-                      <p className="mt-2 text-sm text-slate-600">
-                        {selectedTask.description || "No description."}
+                      <p className="ao-copy mt-3 whitespace-pre-wrap text-sm">
+                        {selectedTask.description || "暂无描述。"}
                       </p>
                     </div>
-                    <span className="rounded-md border border-slate-200 px-2 py-1 text-xs font-medium text-slate-700">
-                      {selectedTask.status}
+                    <span className="rounded-md border border-white/10 bg-black/30 px-2 py-1 text-xs font-bold text-[#d9f6e8]">
+                      {formatTaskStatus(selectedTask.status)}
                     </span>
                   </div>
 
@@ -144,9 +162,9 @@ export default async function TasksPage({
                           <button
                             type="submit"
                             disabled={selectedTask.status === status}
-                            className="rounded-md border border-slate-300 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                            className="ao-button-secondary min-h-0 px-3 py-2 text-xs disabled:cursor-not-allowed disabled:opacity-40"
                           >
-                            {status}
+                            {formatTaskStatus(status)}
                           </button>
                         </form>
                       );
@@ -155,32 +173,25 @@ export default async function TasksPage({
                 </div>
 
                 {updateAction ? (
-                  <div className="rounded-md border border-slate-200 bg-white p-5">
-                    <h2 className="text-lg font-semibold text-slate-950">
-                      Edit Task
-                    </h2>
+                  <div className="ao-panel p-5">
+                    <h2 className="text-lg font-bold text-white">编辑任务</h2>
                     <div className="mt-4">
                       <TaskForm
                         action={updateAction}
                         task={selectedTask}
-                        submitLabel="Save Task"
+                        submitLabel="保存任务"
                       />
                     </div>
                   </div>
                 ) : null}
 
-                <div className="rounded-md border border-slate-200 bg-white p-5">
-                  <div className="flex items-center justify-between">
-                    <h2 className="text-lg font-semibold text-slate-950">
-                      History
-                    </h2>
+                <div className="ao-panel p-5">
+                  <div className="flex items-center justify-between gap-4">
+                    <h2 className="text-lg font-bold text-white">历史</h2>
                     {deleteAction ? (
                       <form action={deleteAction}>
-                        <button
-                          type="submit"
-                          className="rounded-md border border-red-200 px-3 py-2 text-xs font-medium text-red-700 hover:bg-red-50"
-                        >
-                          Delete Task
+                        <button type="submit" className="ao-button-danger min-h-0 px-3 py-2 text-xs">
+                          删除任务
                         </button>
                       </form>
                     ) : null}
@@ -189,13 +200,16 @@ export default async function TasksPage({
                     {selectedTask.history.map((history) => (
                       <div
                         key={history.id}
-                        className="rounded-md border border-slate-100 bg-slate-50 px-3 py-2 text-sm text-slate-600"
+                        className="rounded-md border border-white/10 bg-black/25 px-3 py-2 text-sm text-[#c6d6ce]"
                       >
-                        <p className="font-medium text-slate-800">
-                          {history.fromStatus || "START"} - {history.toStatus}
+                        <p className="font-bold text-white">
+                          {history.fromStatus
+                            ? formatTaskStatus(history.fromStatus)
+                            : "开始"}{" "}
+                          → {formatTaskStatus(history.toStatus)}
                         </p>
-                        <p className="mt-1">{history.note || "No note."}</p>
-                        <p className="mt-1 text-xs text-slate-400">
+                        <p className="mt-1">{history.note || "无备注。"}</p>
+                        <p className="mt-1 text-xs text-[#99aaa1]">
                           {formatDate(history.createdAt)}
                         </p>
                       </div>
@@ -204,13 +218,10 @@ export default async function TasksPage({
                 </div>
               </>
             ) : (
-              <div className="rounded-md border border-dashed border-slate-300 bg-white px-6 py-12 text-center">
-                <h2 className="text-lg font-medium text-slate-950">
-                  Create the first task
-                </h2>
-                <p className="mx-auto mt-2 max-w-md text-sm text-slate-600">
-                  Phase 3 turns project intent into execution-ready task
-                  documents under `.agent`.
+              <div className="ao-panel border-dashed px-6 py-12 text-center">
+                <h2 className="text-lg font-bold text-white">还没有任务</h2>
+                <p className="mx-auto mt-2 max-w-md text-sm text-[#99aaa1]">
+                  可以手动创建任务，也可以回到启动向导生成 Brain 和首批任务。
                 </p>
               </div>
             )}
@@ -222,10 +233,33 @@ export default async function TasksPage({
 }
 
 function formatDate(date: Date) {
-  return new Intl.DateTimeFormat("en", {
+  return new Intl.DateTimeFormat("zh-CN", {
     month: "short",
     day: "numeric",
     hour: "2-digit",
     minute: "2-digit",
   }).format(date);
+}
+
+function formatTaskStatus(status: string) {
+  const labels: Record<string, string> = {
+    TODO: "待办",
+    IN_PROGRESS: "进行中",
+    BLOCKED: "阻塞",
+    DONE: "完成",
+    CANCELLED: "已取消",
+  };
+
+  return labels[status] ?? status;
+}
+
+function formatTaskPriority(priority: string) {
+  const labels: Record<string, string> = {
+    LOW: "低优先级",
+    MEDIUM: "中优先级",
+    HIGH: "高优先级",
+    URGENT: "紧急",
+  };
+
+  return labels[priority] ?? priority;
 }
